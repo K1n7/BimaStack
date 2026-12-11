@@ -5,6 +5,9 @@
   "description": "BimaStack web app: policy administration for SME and micro medical schemes, running on synthetic data in the browser.",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "design-system": "node scripts/sync-design-system.mjs",
     "predev": "npm run design-system",
