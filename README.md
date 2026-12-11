@@ -1,5 +1,7 @@
 # BimaStack
 
+![BimaStack: data-driven policy administration](.github/assets/bimastack-github-readme-header-1600x400.png)
+
 Open-source policy administration for SME and micro medical insurance schemes in Kenya.
 
 BimaStack covers the full life of a group medical scheme: quoting from a staff census, binding cover, adding and removing members, renewals priced on the scheme's own claims experience, claims with automatic fraud checks, premium receipts, commission, and an audit log that can rebuild the register as it stood at any moment.
