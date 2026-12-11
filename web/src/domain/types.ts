@@ -1,0 +1,225 @@
+// Core records of the BimaStack domain. Every record here is a projection of ledger events (see ledger.ts).
+
+export type RoleId =
+  | 'underwriter' | 'claims' | 'finance' | 'management' | 'hr'
+  | 'auditor' | 'customer' | 'provider' | 'intermediary';
+
+export type AgeBand = '0-17' | '18-25' | '26-35' | '36-45' | '46-55' | '56-65' | '66+';
+export const AGE_BANDS: AgeBand[] = ['0-17', '18-25', '26-35', '36-45', '46-55', '56-65', '66+'];
+
+/** Lifecycle status, as the brand book's StatusChip shows it. */
+export type LifecycleStatus =
+  | 'quoted' | 'pending' | 'failsafe' | 'live' | 'reversal' | 'suspended'
+  | 'renewal' | 'lapsed' | 'cancelled' | 'expired' | 'reversed';
+
+export type PlanCode = 'ESS' | 'STD' | 'CMP';
+export type BenefitHead = 'inpatient' | 'outpatient' | 'maternity' | 'dental' | 'optical';
+export const BENEFIT_HEADS: BenefitHead[] = ['inpatient', 'outpatient', 'maternity', 'dental', 'optical'];
+
+export interface Plan {
+  code: PlanCode;
+  name: string;
+  /** Annual limit per family, by benefit head. 0 means not covered. */
+  limits: Record<BenefitHead, number>;
+  /** Waiting period in days from the member's own entry date. */
+  waitingDays: Record<BenefitHead, number>;
+  /** Annual premium per person, by age band, for a principal and a dependant. */
+  rates: Record<AgeBand, { principal: number; dependant: number }>;
+}
+
+export type Segment = 'SME' | 'Micro';
+export type Relation = 'principal' | 'spouse' | 'child';
+export type Sex = 'F' | 'M';
+
+export interface Intermediary { id: string; name: string; kind: 'agency' | 'broker' | 'direct'; commissionPct: number }
+export interface Provider { id: string; name: string; tier: 1 | 2 | 3; county: string }
+export interface Category { id: string; name: string; plan: PlanCode }
+
+/** The window a record sits in before it turns fully live. */
+export interface Failsafe { kind: FailsafeKind; startedAt: string; endsAt: string; by: string }
+export type FailsafeKind =
+  | 'scheme_bound' | 'member_add' | 'member_delete' | 'category_move'
+  | 'plan_change' | 'renewal' | 'premium_adjustment' | 'attribution';
+
+export interface Quote {
+  id: string;              // BS-SME-26-0187
+  schemeName: string;
+  segment: Segment;
+  industry: string;
+  county: string;
+  intermediaryId: string;
+  plan: PlanCode;
+  startDate: string;       // ISO date
+  census: CensusLine[];
+  discountPct: number;
+  loadingPct: number;
+  premium: number;         // annual, after discount and loading
+  status: 'quoted' | 'pending' | 'bound' | 'declined';
+  createdBy: string;
+  createdAt: string;
+  approvalId?: string;     // set when the discount needs management approval
+  schemeId?: string;       // set once bound
+}
+
+export interface CensusLine {
+  name: string;
+  relation: Relation;
+  sex: Sex;
+  dob: string;
+  /** Principal's census index, for dependants. */
+  family: number;
+}
+
+export interface Scheme {
+  id: string;              // POL-SME-2026-00418
+  quoteId?: string;
+  name: string;
+  segment: Segment;
+  industry: string;
+  county: string;
+  intermediaryId: string;
+  underwriter: string;
+  categories: Category[];
+  startDate: string;
+  endDate: string;
+  status: LifecycleStatus;
+  failsafe?: Failsafe;
+  discountPct: number;
+  loadingPct: number;
+  /** Set when the scheme has a renewal bound for the next year. */
+  renewedTo?: string;
+  migrated?: boolean;
+}
+
+export interface Member {
+  id: string;              // MBR-118203
+  schemeId: string;
+  principalId: string;     // own id for a principal
+  relation: Relation;
+  name: string;
+  sex: Sex;
+  dob: string;
+  categoryId: string;
+  entryDate: string;       // the waiting clock runs from here, and never resets
+  startDate: string;       // cover start on this scheme
+  endDate?: string;        // set on deletion
+  status: LifecycleStatus;
+  failsafe?: Failsafe;
+  phone?: string;
+  declaredConditions: string[];
+}
+
+export type EndorsementType = 'member_add' | 'member_delete' | 'category_move' | 'premium_adjustment' | 'plan_change';
+
+export interface Endorsement {
+  id: string;              // END-26-00412
+  schemeId: string;
+  type: EndorsementType;
+  memberIds: string[];
+  effectiveDate: string;
+  /** Positive: debit to the client. Negative: refund. */
+  premiumDelta: number;
+  basis: string;           // how the amount was worked out, in words
+  status: LifecycleStatus;
+  failsafe?: Failsafe;
+  createdBy: string;
+  createdAt: string;
+  details?: Record<string, string>;
+}
+
+export type ReasonCode =
+  | 'wrong_intermediary' | 'wrong_plan' | 'data_entry' | 'duplicate'
+  | 'client_request' | 'underwriting_error' | 'suspected_fraud';
+
+export interface ReversalRequest {
+  id: string;              // REV-26-0031
+  target: { type: 'scheme' | 'endorsement' | 'member'; id: string };
+  schemeId: string;
+  reason: ReasonCode;
+  note: string;
+  evidence?: string;
+  correctIntermediaryId?: string;
+  requestedBy: string;
+  requestedAt: string;
+  expiresAt: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  decidedBy?: string;
+  decidedAt?: string;
+  decisionNote?: string;
+  impact: ImpactLine[];
+  /** Status the record held before the request, restored if it is rejected or expires. */
+  priorStatus?: LifecycleStatus;
+}
+
+export interface ImpactLine { label: string; before: string; after: string; amount?: number }
+
+export interface Approval {
+  id: string;              // APR-26-0009
+  kind: 'discount' | 'refund' | 'member_request';
+  subjectId: string;
+  summary: string;
+  amount?: number;
+  requestedBy: string;
+  requestedAt: string;
+  status: 'pending' | 'approved' | 'rejected';
+  decidedBy?: string;
+  decidedAt?: string;
+  decisionNote?: string;
+  payload?: Record<string, unknown>;
+}
+
+export type ClaimStatus = 'received' | 'in_review' | 'investigation' | 'approved' | 'partial' | 'declined' | 'paid';
+
+export interface RuleHit { rule: string; title: string; reason: string; weight: number }
+
+export interface Claim {
+  id: string;              // CLM-77120
+  schemeId: string;
+  memberId: string;
+  providerId: string;
+  benefit: BenefitHead;
+  serviceDate: string;
+  submittedAt: string;
+  icd10: string;
+  diagnosis: string;
+  billed: number;
+  tariff: number;
+  invoiceNo: string;
+  status: ClaimStatus;
+  approved?: number;
+  hits: RuleHit[];
+  score: number;
+  decidedBy?: string;
+  decidedAt?: string;
+  decisionNote?: string;
+  /** Set when the amount is above the officer's authority (CL-03). */
+  referredTo?: string;
+  planted?: string;        // synthetic only: the planted fraud pattern, never shown to rules
+}
+
+export interface DebitNote {
+  id: string;              // DN-26-01022 or CN-26-00031 for credit notes
+  schemeId: string;
+  kind: 'debit' | 'credit';
+  amount: number;
+  date: string;
+  dueDate: string;
+  reason: string;
+  sourceId?: string;       // endorsement, quote or renewal
+  paid: number;
+}
+
+export interface Receipt {
+  id: string;              // RCT-26-04411
+  date: string;
+  amount: number;
+  narration: string;
+  payer: string;
+  status: 'matched' | 'suggested' | 'unallocated';
+  allocations: { noteId: string; amount: number }[];
+  suggestedNoteId?: string;
+}
+
+export interface FailsafeConfig { windows: Record<FailsafeKind, number>; effectiveFrom: string; version: number }
+
+export interface Actor { name: string; role: RoleId }

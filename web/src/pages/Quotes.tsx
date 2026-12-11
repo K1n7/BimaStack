@@ -1,0 +1,310 @@
+import { useMemo, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import {
+  ActionBar, Badge, Button, Callout, DataTable, DateField, DescriptionList, FilterTabs, FormSection, IconButton,
+  OptionCard, PageHeader, Pagination, Panel, SearchField, SelectField, Stepper, StatusChip, TextArea, TextField,
+} from '../ui';
+import { store, useLedger, useSession } from '../app/ledger';
+import { PLANS, RULES, checkCensus, rateCensus, benefitLabel, ageAt, ageBand, annualRate } from '../domain/rating';
+import { createQuote, bindQuote } from '../domain/commands';
+import type { CensusLine, PlanCode, Quote, Relation, Sex } from '../domain/types';
+import { BENEFIT_HEADS } from '../domain/types';
+import { can } from '../domain/permissions';
+import { IdLink, NotFound, Row, Stack, TwoCol } from '../components/common';
+import { date, dateTime, kes, todayIso } from '../lib/format';
+import { matches, useParam, usePager } from '../lib/hooks';
+
+const QUOTE_STATUS: Record<Quote['status'], { label: string; tone: 'neutral' | 'info' | 'success' | 'warning' | 'danger' }> = {
+  quoted: { label: 'Quoted', tone: 'info' }, pending: { label: 'Pending approval', tone: 'warning' }, bound: { label: 'Bound', tone: 'success' }, declined: { label: 'Declined', tone: 'neutral' },
+};
+export const QuoteBadge = ({ q }: { q: Quote }) => <Badge tone={QUOTE_STATUS[q.status].tone}>{QUOTE_STATUS[q.status].label}</Badge>;
+
+export function QuotesPage() {
+  const s = useLedger();
+  const nav = useNavigate();
+  const { persona } = useSession();
+  const [tab, setTab] = useParam('status', 'open');
+  const [q, setQ] = useParam('q');
+  const scoped = Object.values(s.quotes).filter((x) => persona.role !== 'intermediary' || x.intermediaryId === persona.scope);
+  const counts = { open: scoped.filter((x) => x.status === 'quoted' || x.status === 'pending').length, pending: scoped.filter((x) => x.status === 'pending').length, bound: scoped.filter((x) => x.status === 'bound').length, all: scoped.length };
+  const rows = useMemo(() => scoped
+    .filter((x) => tab === 'all' || (tab === 'open' ? ['quoted', 'pending'].includes(x.status) : x.status === tab))
+    .filter((x) => matches(q, x.schemeName, x.id, x.industry))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [scoped, tab, q]);
+  const pager = usePager(rows);
+  return (
+    <div className="page">
+      <PageHeader title="Quotes" description={persona.role === 'intermediary' ? 'Quotes you raised. Any discount from an intermediary goes to underwriting as a referral.' : 'New business quotes, from census to bind.'}
+        actions={<Button icon="plus" onClick={() => nav('/quotes/new')}>New quote</Button>}
+        tabs={<FilterTabs value={tab} onChange={(v) => { setTab(v); pager.reset(); }} items={[{ id: 'open', label: 'Open', count: counts.open }, { id: 'pending', label: 'Pending approval', count: counts.pending }, { id: 'bound', label: 'Bound', count: counts.bound }, { id: 'all', label: 'All', count: counts.all }]} />} />
+      <div className="toolbar"><SearchField placeholder="Search by scheme, quote number or industry" value={q} onChange={(e) => { setQ(e.target.value); pager.reset(); }} /></div>
+      <Panel flush>
+        <DataTable rows={pager.rows} onRowClick={(r) => nav(`/quotes/${r.id}`)} rowLabel={(r) => r.schemeName} empty="No quotes match."
+          columns={[
+            { key: 'name', header: 'Scheme', render: (r) => <div className="cell-title"><strong>{r.schemeName}</strong><span className="mono">{r.id}</span></div> },
+            { key: 'plan', header: 'Plan', render: (r) => PLANS[r.plan].name, muted: true },
+            { key: 'lives', header: 'Lives', align: 'right', render: (r) => r.census.length },
+            { key: 'prem', header: 'Annual premium', align: 'right', render: (r) => <span className="num">{kes(r.premium)}</span> },
+            { key: 'disc', header: 'Discount', align: 'right', render: (r) => r.discountPct ? `${r.discountPct}%` : '—', muted: true },
+            { key: 'st', header: 'Status', render: (r) => <QuoteBadge q={r} /> },
+            { key: 'at', header: 'Raised', render: (r) => `${date(r.createdAt)} · ${r.createdBy}`, muted: true },
+          ]}
+          footer={<Pagination from={pager.from} to={pager.to} total={pager.total} noun="quotes" onPrev={pager.onPrev} onNext={pager.onNext} />} />
+      </Panel>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- census helpers
+
+const FIRST = ['Wanjiku', 'Otieno', 'Akinyi', 'Kiprotich', 'Mwende', 'Barasa', 'Njoki', 'Omondi', 'Chebet', 'Mutua', 'Atieno', 'Kamau', 'Nyambura', 'Wekesa', 'Jepkosgei', 'Muthoni'];
+const LAST = ['Mwangi', 'Ochieng', 'Kibet', 'Wairimu', 'Odhiambo', 'Njeri', 'Mutiso', 'Koech', 'Wanyama', 'Kariuki'];
+
+/** A small synthetic census: six families, some with spouses and children. */
+export function sampleCensus(start: string): CensusLine[] {
+  const y = Number(start.slice(0, 4));
+  const out: CensusLine[] = [];
+  const fam = [[34, true, 2], [41, true, 1], [29, false, 0], [52, true, 0], [26, false, 0], [38, true, 3]] as const;
+  fam.forEach(([age, spouse, kids], i) => {
+    const p = out.length;
+    const sex: Sex = i % 2 ? 'F' : 'M';
+    out.push({ name: `${FIRST[i * 2]} ${LAST[i]}`, relation: 'principal', sex, dob: `${y - age}-0${(i % 8) + 1}-1${i}`, family: p });
+    if (spouse) out.push({ name: `${FIRST[i * 2 + 1]} ${LAST[i]}`, relation: 'spouse', sex: sex === 'M' ? 'F' : 'M', dob: `${y - age + 2}-1${i % 3}-0${i + 1}`, family: p });
+    for (let k = 0; k < kids; k++) out.push({ name: `${FIRST[(i + k + 3) % FIRST.length]} ${LAST[i]}`, relation: 'child', sex: k % 2 ? 'F' : 'M', dob: `${y - 3 - k * 4}-0${k + 2}-2${k}`, family: p });
+  });
+  return out;
+}
+
+/** Paste rows of name, relation, sex, date of birth. A dependant belongs to the principal above it. */
+export function parseCensus(text: string): { lines: CensusLine[]; skipped: number } {
+  const lines: CensusLine[] = [];
+  let skipped = 0, principal = -1;
+  for (const raw of text.split(/\r?\n/)) {
+    const cells = raw.split(/[,\t;]/).map((c) => c.trim());
+    if (cells.length < 4 || /^name$/i.test(cells[0])) { if (raw.trim()) skipped++; continue; }
+    const [name, rel, sex, dob] = cells;
+    const relation = (rel.toLowerCase().startsWith('p') || rel.toLowerCase() === 'employee' ? 'principal' : rel.toLowerCase().startsWith('s') ? 'spouse' : rel.toLowerCase().startsWith('c') ? 'child' : '') as Relation | '';
+    if (!relation || !/^\d{4}-\d{2}-\d{2}$/.test(dob)) { skipped++; continue; }
+    if (relation === 'principal') principal = lines.length;
+    lines.push({ name, relation, sex: sex.toUpperCase().startsWith('F') ? 'F' : 'M', dob, family: relation === 'principal' ? lines.length : principal });
+  }
+  return { lines, skipped };
+}
+
+function CensusEditor({ census, setCensus, start }: { census: CensusLine[]; setCensus: (c: CensusLine[]) => void; start: string }) {
+  const [paste, setPaste] = useState('');
+  const issues = checkCensus(census, start);
+  const set = (i: number, patch: Partial<CensusLine>) => {
+    const next = census.map((l, j) => (j === i ? { ...l, ...patch } : l));
+    // Keep each dependant on the nearest principal above it.
+    let p = -1;
+    next.forEach((l, j) => { if (l.relation === 'principal') { p = j; l.family = j; } else l.family = p; });
+    setCensus(next);
+  };
+  const remove = (i: number) => {
+    const next = census.filter((_, j) => j !== i);
+    let p = -1;
+    setCensus(next.map((l, j) => { if (l.relation === 'principal') p = j; return { ...l, family: l.relation === 'principal' ? j : p }; }));
+  };
+  const add = (relation: Relation) => {
+    const p = [...census].map((l, i) => ({ l, i })).reverse().find((x) => x.l.relation === 'principal')?.i ?? -1;
+    setCensus([...census, { name: '', relation, sex: 'F', dob: '', family: relation === 'principal' ? census.length : p }]);
+  };
+  return (
+    <Stack gap={4}>
+      <Row wrap>
+        <Button variant="secondary" icon="users" onClick={() => setCensus(sampleCensus(start))}>Load a sample census</Button>
+        <Button variant="secondary" icon="plus" onClick={() => add('principal')}>Add principal</Button>
+        <Button variant="ghost" icon="plus" onClick={() => add('spouse')} disabled={!census.length}>Add spouse</Button>
+        <Button variant="ghost" icon="plus" onClick={() => add('child')} disabled={!census.length}>Add child</Button>
+      </Row>
+      {census.length ? (
+        <div className="census">
+          <div className="census-head"><span>Name</span><span>Relation</span><span>Sex</span><span>Date of birth</span><span className="r">Age</span><span /></div>
+          {census.map((l, i) => {
+            const mine = issues.filter((x) => x.index === i);
+            return (
+              <div key={i}>
+                <div className={`census-row ${l.relation !== 'principal' ? 'census-row--dep' : ''}`}>
+                  <TextField aria-label={`Name, row ${i + 1}`} value={l.name} onChange={(e) => set(i, { name: e.target.value })} placeholder="Full name" />
+                  <SelectField aria-label="Relation" value={l.relation} onChange={(e) => set(i, { relation: e.target.value as Relation })} options={[{ value: 'principal', label: 'Principal' }, { value: 'spouse', label: 'Spouse' }, { value: 'child', label: 'Child' }]} />
+                  <SelectField aria-label="Sex" value={l.sex} onChange={(e) => set(i, { sex: e.target.value as Sex })} options={['F', 'M']} />
+                  <DateField aria-label="Date of birth" value={l.dob} onChange={(e) => set(i, { dob: e.target.value })} />
+                  <span className="num r">{l.dob ? ageAt(l.dob, start) : ''}</span>
+                  <IconButton icon="x" label={`Remove row ${i + 1}`} onClick={() => remove(i)} />
+                </div>
+                {mine.map((x, k) => <p key={k} className={`issue issue--${x.severity}`}>{x.message}</p>)}
+              </div>
+            );
+          })}
+        </div>
+      ) : <p className="hint">No members yet. Load the sample, add rows, or paste a census below.</p>}
+      <TextArea label="Paste a census" hint="One person per line: name, relation, sex, date of birth (YYYY-MM-DD). A spouse or child belongs to the principal above it." rows={4} value={paste} onChange={(e) => setPaste(e.target.value)} placeholder={'Jane Wairimu, principal, F, 1988-04-12\nPaul Wairimu, spouse, M, 1986-09-03\nAmani Wairimu, child, F, 2016-02-20'} />
+      <Row><Button variant="secondary" icon="plus" disabled={!paste.trim()} onClick={() => { const r = parseCensus(paste); setCensus([...census, ...r.lines.map((l) => ({ ...l, family: l.family + census.length }))]); setPaste(''); }}>Add pasted rows</Button></Row>
+    </Stack>
+  );
+}
+
+const nextMonth = () => { const d = new Date(); d.setUTCMonth(d.getUTCMonth() + 1, 1); return d.toISOString().slice(0, 10); };
+
+export function NewQuote() {
+  const s = useLedger();
+  const nav = useNavigate();
+  const { persona, run } = useSession();
+  const isInt = persona.role === 'intermediary';
+  const [step, setStep] = useState(0);
+  const [name, setName] = useState('');
+  const [industry, setIndustry] = useState('Retail');
+  const [county, setCounty] = useState('Nairobi');
+  const [intermediaryId, setInt] = useState(isInt ? persona.scope! : 'INT-000');
+  const [start, setStart] = useState(nextMonth());
+  const [census, setCensus] = useState<CensusLine[]>([]);
+  const [plan, setPlan] = useState<PlanCode>('STD');
+  const [discount, setDiscount] = useState(0);
+  const issues = checkCensus(census, start);
+  const errors = issues.filter((i) => i.severity === 'error');
+  const r = census.length ? rateCensus(census, plan, start, discount) : null;
+  const principals = census.filter((c) => c.relation === 'principal').length;
+  const mandate = isInt ? 0 : RULES.underwriterDiscountMandatePct;
+  const steps = ['Scheme details', 'Census', 'Plan and price', 'Review'];
+  const canNext = [name.trim().length > 1 && !!start, census.length > 0 && !errors.length, discount >= 0 && discount <= RULES.maxDiscountPct, true][step];
+
+  const submit = () => {
+    const before = new Set(Object.keys(s.quotes));
+    const ok = run((st, a, now) => createQuote(st, a, { schemeName: name, industry, county, intermediaryId, plan, startDate: start, census, discountPct: discount }, now), discount > mandate ? 'Quote sent for approval' : 'Quote created');
+    if (ok) {
+      const id = Object.keys(store.state.quotes).find((k) => !before.has(k));
+      nav(id ? `/quotes/${id}` : '/quotes');
+    }
+  };
+
+  return (
+    <div className="page page--narrow">
+      <PageHeader title="New quote" description="A census, a plan and a price. Binding comes after, from the quote." />
+      <Stepper steps={steps.map((label, i) => ({ label, status: i < step ? 'complete' : i === step ? 'current' : 'upcoming' }))} />
+      {step === 0 && (
+        <FormSection title="Scheme details" description="Who the cover is for and when it starts." columns={2}>
+          <TextField className="bs-span-full" label="Scheme name" value={name} onChange={(e) => setName(e.target.value)} placeholder="For example, Kisumu Fresh Produce" />
+          <SelectField label="Industry" value={industry} onChange={(e) => setIndustry(e.target.value)} options={['Retail', 'Hospitality', 'Manufacturing', 'Logistics', 'Professional services', 'Education', 'Agriculture', 'Health', 'Technology', 'Construction']} />
+          <SelectField label="County" value={county} onChange={(e) => setCounty(e.target.value)} options={['Nairobi', 'Mombasa', 'Kisumu', 'Nakuru', 'Uasin Gishu', 'Kiambu', 'Machakos', 'Nyeri', 'Kakamega', 'Kilifi']} />
+          <SelectField label="Intermediary" value={intermediaryId} disabled={isInt} onChange={(e) => setInt(e.target.value)} options={Object.values(s.intermediaries).map((i) => ({ value: i.id, label: i.name }))} />
+          <DateField label="Cover starts" value={start} onChange={(e) => setStart(e.target.value)} />
+        </FormSection>
+      )}
+      {step === 1 && (
+        <Panel title="Census" description={`Principals must be 18 to ${RULES.maxPrincipalAge}; children are covered to ${RULES.maxChildAge}. Under ${RULES.minSmeLives} principals is rated as Micro.`}>
+          <CensusEditor census={census} setCensus={setCensus} start={start} />
+          {census.length ? <p className="hint">{census.length} lives, {principals} principals · {principals < RULES.minSmeLives ? 'Micro' : 'SME'} · {errors.length} errors, {issues.length - errors.length} warnings</p> : null}
+        </Panel>
+      )}
+      {step === 2 && r && (
+        <TwoCol
+          main={<Stack gap={4}>
+            <Panel title="Plan">
+              <div className="option-grid">
+                {(Object.keys(PLANS) as PlanCode[]).map((code) => (
+                  <OptionCard key={code} name="plan" value={code} checked={plan === code} onChange={() => setPlan(code)} title={PLANS[code].name}
+                    description={`Inpatient ${kes(PLANS[code].limits.inpatient)} · outpatient ${kes(PLANS[code].limits.outpatient)}${PLANS[code].limits.maternity ? ` · maternity ${kes(PLANS[code].limits.maternity)}` : ' · no maternity'}`} icon="shield" />
+                ))}
+              </div>
+            </Panel>
+            <Panel title="Discount" description={isInt ? 'Intermediaries quote at book rates. Any discount goes to underwriting as a referral.' : `Your mandate is up to ${mandate}%. Above that, the quote waits for management.`}>
+              <TextField label="Discount" type="number" min={0} max={RULES.maxDiscountPct} width="short" suffix="%" value={discount} onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
+                hint={discount > mandate ? `Above the ${mandate}% ${isInt ? 'band' : 'mandate'}: this quote will need management approval before it can be bound.` : undefined} />
+            </Panel>
+          </Stack>}
+          rail={<Panel title="Price" description="Annual premium, per person by age band.">
+            <table className="simple-table">
+              <tbody>
+                <tr><td>Gross premium</td><td className="r num">{kes(r.gross)}</td></tr>
+                <tr><td>Discount {discount}%</td><td className="r num">−{kes(r.discount)}</td></tr>
+                <tr><th>Annual premium</th><th className="r num">{kes(r.net)}</th></tr>
+                <tr><td>Per life</td><td className="r num">{kes(r.net / Math.max(1, r.lives))}</td></tr>
+              </tbody>
+            </table>
+            <details className="breakdown"><summary>Premium by age band</summary>
+              <table className="simple-table"><tbody>{r.lines.map((l) => <tr key={l.band}><td>{l.band}<small> · {l.principals} principal{l.principals === 1 ? '' : 's'}, {l.dependants} dependant{l.dependants === 1 ? '' : 's'}</small></td><td className="r num">{kes(l.premium)}</td></tr>)}</tbody></table>
+            </details>
+          </Panel>}
+        />
+      )}
+      {step === 3 && r && (
+        <Panel title="Review">
+          <DescriptionList columns={2} items={[
+            { label: 'Scheme', value: name }, { label: 'Segment', value: principals < RULES.minSmeLives ? 'Micro' : 'SME' },
+            { label: 'Industry and county', value: `${industry}, ${county}` }, { label: 'Intermediary', value: s.intermediaries[intermediaryId].name },
+            { label: 'Cover starts', value: date(start) }, { label: 'Plan', value: PLANS[plan].name },
+            { label: 'Lives', value: `${census.length} (${principals} principals)` }, { label: 'Annual premium', value: <strong className="num">{kes(r.net)}</strong> },
+          ]} />
+          {issues.some((i) => i.severity === 'warning') ? <Callout tone="info" title="Warnings carried on the quote">{issues.filter((i) => i.severity === 'warning').map((i) => i.message).join(' ')}</Callout> : null}
+          {discount > mandate ? <Callout tone="warning" title="This quote needs approval">A {discount}% discount is above the {mandate}% {isInt ? 'intermediary band' : 'underwriter mandate'}. Management will see it in their approvals.</Callout> : null}
+        </Panel>
+      )}
+      <ActionBar status={step === 1 && errors.length ? `${errors.length} census error${errors.length > 1 ? 's' : ''} to fix` : undefined}>
+        <Button variant="ghost" onClick={() => (step ? setStep(step - 1) : nav('/quotes'))}>{step ? 'Back' : 'Cancel'}</Button>
+        {step < 3 ? <Button disabled={!canNext} iconRight="arrow-right" onClick={() => setStep(step + 1)}>Continue</Button>
+          : <Button icon="check" onClick={submit}>{discount > mandate ? 'Send for approval' : 'Create quote'}</Button>}
+      </ActionBar>
+    </div>
+  );
+}
+
+export function QuoteDetail() {
+  const { id = '' } = useParams();
+  const s = useLedger();
+  const nav = useNavigate();
+  const { persona, run } = useSession();
+  const q = s.quotes[id];
+  if (!q) return <NotFound what="quote" />;
+  if (persona.role === 'intermediary' && q.intermediaryId !== persona.scope) return <NotFound what="quote" />;
+  const r = rateCensus(q.census, q.plan, q.startDate, q.discountPct, q.loadingPct);
+  const approval = q.approvalId ? s.approvals[q.approvalId] : undefined;
+  const plan = PLANS[q.plan];
+  const canBind = can(persona.role, 'quote.bind') && q.status === 'quoted';
+  return (
+    <div className="page">
+      <PageHeader title={q.schemeName} meta={<><span className="mono">{q.id}</span> · <QuoteBadge q={q} /></>}
+        description={`${q.segment} · ${q.industry}, ${q.county} · raised by ${q.createdBy} on ${dateTime(q.createdAt)}`}
+        actions={<>
+          {q.schemeId ? <Button variant="secondary" iconRight="arrow-right" onClick={() => nav(`/policies/${q.schemeId}`)}>Open policy</Button> : null}
+          {canBind ? <Button icon="check" onClick={() => { if (run((st, a, now) => bindQuote(st, a, q.id, now), 'Scheme bound')) nav(`/policies/${store.state.quotes[q.id]?.schemeId ?? ''}`); }}>Bind cover</Button> : null}
+        </>} />
+      {q.status === 'pending' && approval ? <Callout tone="warning" title="Waiting for management">{approval.summary} Raised {dateTime(approval.requestedAt)}.</Callout> : null}
+      {approval && approval.status !== 'pending' ? <Callout tone={approval.status === 'approved' ? 'tip' : 'info'} title={`Discount ${approval.status} by ${approval.decidedBy}`}>{approval.decisionNote || ''}{approval.status === 'rejected' ? ` The quote was repriced at a ${q.discountPct}% discount.` : ''}</Callout> : null}
+      {canBind ? <Callout tone="info" title="Binding starts a 12-hour failsafe window">Cover is live straight away. Until the window ends, you can correct or reverse the scheme without approval, as long as no claims or payments are attached.</Callout> : null}
+      <TwoCol
+        main={<>
+          <Panel title="Census" description={`${q.census.length} lives on ${plan.name}, rated at the start date.`} flush>
+            <DataTable rows={q.census.map((c, i) => { const age = Math.max(0, ageAt(c.dob, q.startDate)); return { ...c, id: String(i), premium: annualRate(q.plan, c.relation, age), band: ageBand(age) }; })}
+              columns={[
+                { key: 'name', header: 'Name', strong: true, render: (c) => c.name },
+                { key: 'rel', header: 'Relation', render: (c) => c.relation[0].toUpperCase() + c.relation.slice(1), muted: true },
+                { key: 'sex', header: 'Sex', render: (c) => c.sex, muted: true },
+                { key: 'dob', header: 'Date of birth', render: (c) => date(c.dob), muted: true },
+                { key: 'band', header: 'Age band', render: (c) => c.band },
+                { key: 'p', header: 'Book rate', align: 'right', render: (c) => <span className="num">{kes(c.premium)}</span> },
+              ]} />
+          </Panel>
+        </>}
+        rail={<>
+          <Panel title="Price">
+            <table className="simple-table"><tbody>
+              <tr><td>Gross</td><td className="r num">{kes(r.gross)}</td></tr>
+              <tr><td>Discount {q.discountPct}%</td><td className="r num">−{kes(r.discount)}</td></tr>
+              {q.loadingPct ? <tr><td>Loading {q.loadingPct}%</td><td className="r num">+{kes(r.loading)}</td></tr> : null}
+              <tr><th>Annual premium</th><th className="r num">{kes(q.premium)}</th></tr>
+            </tbody></table>
+          </Panel>
+          <Panel title={plan.name} description="Annual limits per family, and waiting periods from each member's entry date.">
+            <table className="simple-table"><tbody>{BENEFIT_HEADS.map((b) => <tr key={b}><td>{benefitLabel(b)}</td><td className="r num">{plan.limits[b] ? kes(plan.limits[b]) : 'Not covered'}</td><td className="r muted">{plan.limits[b] ? `${plan.waitingDays[b]} days` : ''}</td></tr>)}</tbody></table>
+          </Panel>
+          <Panel title="Details">
+            <DescriptionList items={[{ label: 'Intermediary', value: s.intermediaries[q.intermediaryId].name }, { label: 'Cover starts', value: date(q.startDate) }, { label: 'Created', value: dateTime(q.createdAt) }, ...(q.schemeId ? [{ label: 'Policy', value: <IdLink to={`/policies/${q.schemeId}`}>{q.schemeId}</IdLink> }] : [])]} />
+          </Panel>
+        </>}
+      />
+      {q.status === 'bound' ? <p className="hint">Bound as <IdLink to={`/policies/${q.schemeId}`}>{q.schemeId}</IdLink>. <StatusChip status="live" size="sm" /></p> : null}
+      {todayIso() > q.startDate && q.status === 'quoted' ? <Callout tone="warning" title="The start date has passed">Binding will backdate cover to {date(q.startDate)}.</Callout> : null}
+    </div>
+  );
+}
