@@ -122,7 +122,7 @@ h3.section { font-size: 16px; line-height: 24px; font-weight: 600; margin: 0 0 v
 .simple-table tr.changed td { background: var(--warning-subtle); font-weight: 600; }
 .cell-title--dep { padding-left: var(--space-4); border-left: 2px solid var(--border); }
 .census-row--dep { padding-left: var(--space-4); }
-.link-button { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
+.link-button { background: none; border: 0; padding: 0; font: inherit; color: var(--brand); text-decoration: underline; cursor: pointer; }
 .link-button:focus-visible { outline: 2px solid var(--focus-ring, currentColor); outline-offset: 2px; }
 .option-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-3); }
 .breakdown { border: 1px solid var(--border); border-radius: var(--radius-md, 8px); padding: var(--space-3) var(--space-4); }
@@ -144,3 +144,10 @@ h3.section { font-size: 16px; line-height: 24px; font-weight: 600; margin: 0 0 v
 .census-import__count { margin: 0 0 var(--space-2); }
 .census-import__preview { margin: 0; padding-left: 1.1em; font-size: 13px; line-height: 20px; }
 .census-import__dep { margin-left: 1.2em; color: var(--ink-muted); }
+
+/* Natural-language search (AN-08) */
+.nl-reading { display: flex; flex-direction: column; gap: var(--space-2); margin-bottom: var(--space-4); }
+.nl-reading__chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.nl-reading__label { font-size: 13px; color: var(--ink-muted); }
+.nl-ai { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
+.nl-examples { margin: 0; padding-left: 1.1em; display: grid; gap: var(--space-2); }

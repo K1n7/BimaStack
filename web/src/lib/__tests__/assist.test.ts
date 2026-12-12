@@ -52,3 +52,20 @@ describe('on-device AI for census columns', () => {
     expect(next[1]).toMatchObject({ field: 'sex', source: 'assistant' });
   });
 });
+
+describe('on-device AI for search questions', () => {
+  it('sends the question with the book’s names and the allowed fields, and returns the raw answer for checking', async () => {
+    const { queryPrompt, suggestQuery } = await import('../assist');
+    const words = { counties: ['Nakuru'], industries: ['Transport'], intermediaries: ['Pwani Brokers'], providers: ['Ziwa Medical Centre'], schemes: ['Eldoret Bakers'], underwriters: ['Achieng Otieno'] };
+    const prompt = queryPrompt('boda schemes where claims keep climbing', words, '2026-12-12');
+    expect(prompt).toContain('Pwani Brokers');
+    expect(prompt).toContain('Question: boda schemes where claims keep climbing');
+    let schema: object | undefined;
+    (globalThis as { LanguageModel?: unknown }).LanguageModel = {
+      availability: async () => 'available',
+      create: async () => ({ prompt: async (_: string, o?: { responseConstraint?: object }) => { schema = o?.responseConstraint; return '{"entity":"schemes","filters":[{"field":"industry","op":"is","value":"Transport"}]}'; }, destroy: () => {} }),
+    };
+    expect(await suggestQuery('boda schemes where claims keep climbing', words, '2026-12-12')).toEqual({ entity: 'schemes', filters: [{ field: 'industry', op: 'is', value: 'Transport' }] });
+    expect(schema).toBeDefined();
+  });
+});

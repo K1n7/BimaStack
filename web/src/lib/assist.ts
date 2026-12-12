@@ -77,3 +77,66 @@ export async function suggestColumns(profiles: ColumnProfile[], onProgress?: (sh
     session.destroy();
   }
 }
+
+// ---------------------------------------------------------------- reading a search question (AN-08)
+
+const FILTER_FIELDS = ['segment', 'county', 'industry', 'intermediary', 'underwriter', 'provider', 'scheme', 'status', 'lossRatio', 'renewal', 'amount', 'premium', 'lives', 'serviceDate', 'benefit', 'risk', 'outlook', 'age', 'relation', 'sex', 'text'];
+const QUERY_SCHEMA = {
+  type: 'object', required: ['entity', 'filters'],
+  properties: {
+    entity: { type: 'string', enum: ['schemes', 'claims', 'members'] },
+    filters: {
+      type: 'array',
+      items: {
+        type: 'object', required: ['field', 'op', 'value'],
+        properties: {
+          field: { type: 'string', enum: FILTER_FIELDS },
+          op: { type: 'string', enum: ['is', 'gt', 'gte', 'lt', 'lte', 'between'] },
+          value: { type: ['string', 'number'] }, value2: { type: ['string', 'number'] },
+        },
+      },
+    },
+  },
+};
+
+export interface QueryWords { counties: string[]; industries: string[]; intermediaries: string[]; providers: string[]; schemes: string[]; underwriters: string[] }
+
+/** The prompt for a search question: the fields allowed, the book's own names, today's date, and the question. */
+export function queryPrompt(question: string, words: QueryWords, today: string): string {
+  return [
+    'Turn a search question about a health insurance book into filters. Today is ' + today + '.',
+    'entity: schemes (group policies), claims, or members (people covered).',
+    'Fields for schemes: segment (SME or Micro), county, industry, intermediary, underwriter, status (live, lapsed, cancelled, expired, suspended, failsafe), lossRatio (a fraction: 0.8 means 80%), renewal (dates the policy ends, op between, YYYY-MM-DD), premium (KES), lives, outlook (warning or act), text.',
+    'Fields for claims: segment, county (of the provider), intermediary, provider, scheme, status (received, in_review, investigation, approved, partial, declined, paid; join several with |), amount (KES billed), serviceDate (treatment dates, op between, YYYY-MM-DD), benefit (inpatient, outpatient, maternity, dental, optical), risk (high, medium, flagged), text.',
+    'Fields for members: segment, county, industry, intermediary, scheme, status (on or off cover), age, relation (principal, spouse, child, dependant), sex (F or M), text.',
+    'Operators: is, gt, gte, lt, lte, between (with value2). Use names exactly as listed below; leave out anything you cannot match.',
+    `Counties: ${words.counties.join(', ')}.`,
+    `Industries: ${words.industries.join(', ')}.`,
+    `Intermediaries: ${words.intermediaries.join(', ')}.`,
+    `Providers: ${words.providers.join(', ')}.`,
+    `Underwriters: ${words.underwriters.join(', ')}.`,
+    `Schemes: ${words.schemes.slice(0, 80).join(', ')}.`,
+    'Answer with JSON only.',
+    '',
+    `Question: ${question.slice(0, 300)}`,
+  ].join('\n');
+}
+
+/**
+ * Asks the on-device model to read a search question the rules could not. Returns its raw answer, which the
+ * caller must pass through validateQuery before using any of it. Call it from a click.
+ */
+export async function suggestQuery(question: string, words: QueryWords, today: string, onProgress?: (share: number) => void, signal?: AbortSignal): Promise<unknown> {
+  const lm = api();
+  if (!lm || !question.trim()) return null;
+  const session = await lm.create({
+    ...LANGUAGES, signal,
+    monitor(m: EventTarget) { m.addEventListener('downloadprogress', (e) => onProgress?.((e as ProgressEvent).loaded)); },
+  });
+  try {
+    try { return JSON.parse(await session.prompt(queryPrompt(question, words, today), { responseConstraint: QUERY_SCHEMA, signal })); }
+    catch { return null; }
+  } finally {
+    session.destroy();
+  }
+}

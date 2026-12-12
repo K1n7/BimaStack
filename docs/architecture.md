@@ -7,12 +7,12 @@ BimaStack's web app is a single-page React app with no server. Everything runs i
 ```
 pages/ and components/   React screens. Read state, call commands. No rules here.
 app/                     Session (who is signed in), navigation, the shell, scoping for client and partner roles.
-domain/                  Plain TypeScript. Types, rating, failsafe, fraud, permissions, commands, analytics, reserving, census import, ledger, store.
+domain/                  Plain TypeScript. Types, rating, failsafe, fraud, permissions, commands, analytics, reserving, census import, natural-language search, ledger, store.
 lib/                     Browser helpers: formatting, hooks, the spreadsheet reader (CSV and .xlsx, no libraries) and the on-device AI assistant.
 ui/                      The BimaStack design system, copied from ../design-system at build time.
 ```
 
-On-device AI (`lib/assist.ts`) uses the browser's built-in model where there is one (Chrome's Prompt API on capable desktops). It only ever sees column headings and the shape of values, never personal data; its answers are validated in `domain/` before use; and every feature that uses it works fully without it.
+On-device AI (`lib/assist.ts`) uses the browser's built-in model where there is one (Chrome's Prompt API on capable desktops). It only ever sees column headings and the shape of values, never personal data; its answers are validated in `domain/` before use; and every feature that uses it works fully without it. Natural-language search (`domain/nl-search.ts`) reads most questions with rules built from the book's own names, and asks the assistant only for the rest; either way the person sees the filters and can remove any of them.
 
 The `domain` folder has no React imports, so it could move behind an API later without changes.
 

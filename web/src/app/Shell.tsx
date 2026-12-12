@@ -72,7 +72,7 @@ export function Shell() {
           <span className="app__menu"><IconButton icon="grid" label="Menu" onClick={() => setMenuOpen(!menuOpen)} /></span>
           {canSearch ? (
             <form onSubmit={search} className="bs-topbar__search" role="search">
-              <SearchField placeholder="Search schemes, members, claims or IDs" value={q} onChange={(e) => setQ(e.target.value)} />
+              <SearchField placeholder="Search, or ask: claims at Ziwa last month" value={q} onChange={(e) => setQ(e.target.value)} />
             </form>
           ) : <span className="app__scope">{ROLES[role].label} portal</span>}
           <div className="bs-topbar__actions">
