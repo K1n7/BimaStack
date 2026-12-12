@@ -67,6 +67,11 @@ body { background: var(--surface); }
 .simple-table tfoot td { font-weight: 600; border-bottom: 0; }
 .simple-table tr:last-child td { border-bottom: 0; }
 .simple-table tfoot tr td { border-top: 1px solid var(--border-control); }
+.table-scroll { overflow-x: auto; }
+.triangle th, .triangle td { white-space: nowrap; }
+.triangle tfoot .triangle__factors td { font-weight: 400; color: var(--ink-muted); }
+.signal-list { margin: 0; padding-left: 1.1em; font-size: 13px; line-height: 18px; white-space: normal; }
+.signal-list li + li { margin-top: 2px; }
 
 .census-row { display: grid; grid-template-columns: minmax(140px, 2fr) 130px 90px 160px minmax(120px, 1.2fr) 36px; gap: var(--space-2); align-items: start; }
 .census-row + .census-row { margin-top: var(--space-2); }

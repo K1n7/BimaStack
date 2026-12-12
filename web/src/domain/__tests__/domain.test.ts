@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { LedgerStore } from '../store';
 import * as cmd from '../commands';
 import { deletionRefund, proRata, rateCensus, renewalLoading, checkCensus } from '../rating';
-import { displayStatus, portfolio } from '../analytics';
-import type { Actor } from '../types';
+import { displayStatus, earlyWarning, portfolio, projectLossRatio, providerBenchmarks, schemeOutlook, WARNING_MIN_DAYS } from '../analytics';
+import { chainLadder, development, ibnrFor, FLAT_IBNR } from '../reserving';
+import type { State } from '../ledger';
+import type { Actor, Claim } from '../types';
 
 const UW: Actor = { name: 'Achieng Otieno', role: 'underwriter' };
 const UW2: Actor = { name: 'Peter Kamau', role: 'underwriter' };
@@ -135,5 +137,110 @@ describe('failsafe windows (ST-07)', () => {
     expect(s.run((st, now) => cmd.decideConfig(st, MG2, true, now)).error).toBeNull();
     expect(s.state.config.windows.member_add).toBe(8);
     expect(s.state.config.version).toBe(2);
+  });
+});
+
+describe('claims development and IBNR', () => {
+  const NOW = Date.parse('2026-06-30T12:00:00Z');
+  const D = 86_400_000;
+  const day = (ago: number) => new Date(NOW - ago * D).toISOString().slice(0, 10);
+  const at = (ago: number) => new Date(NOW - ago * D).toISOString();
+  let n = 0;
+  const claim = (served: number, submitted: number, approved: number): Claim => ({
+    id: `CLM-${++n}`, schemeId: 'S', memberId: 'M', providerId: 'P', benefit: 'outpatient', serviceDate: day(served), submittedAt: at(submitted),
+    icd10: 'J06.9', diagnosis: 'URTI', billed: approved, tariff: approved, invoiceNo: `INV-${n}`, status: 'paid', approved, hits: [], score: 0,
+  });
+  // Three 30-day origin periods, worked by hand:
+  //   65 days ago: 100 by period end, 20 more in the next period, nothing after.
+  //   35 days ago: 200 by period end, 30 more in the next period.
+  //   10 days ago: 150 so far.
+  // Factor 0 to 1 = (230 + 120) / (200 + 100) = 7/6; factor 1 to 2 = 120 / 120 = 1.
+  // IBNR = 150 x (7/6 - 1) = 25, and the older periods are complete.
+  const claims = [
+    claim(65, 61, 100), claim(65, 40, 20),
+    claim(35, 31, 200), claim(35, 5, 30),
+    claim(10, 2, 150),
+    claim(10, 1, 200_000),   // large: carried at its own value, not developed
+    claim(3, -2, 5_000),     // arrives after the valuation moment: not reported yet
+  ];
+
+  it('builds the triangle and chain-ladder factors', () => {
+    const t = chainLadder(claims, NOW);
+    expect(t.factors[0]).toBeCloseTo(7 / 6, 10);
+    expect(t.factors[1]).toBe(1);
+    expect(t.toUltimate[0]).toBeCloseTo(7 / 6, 10);
+    const latest = t.rows[t.rows.length - 1];
+    expect(latest.cumulative[0]).toBe(150);
+    expect(latest.cumulative[1]).toBeNull();
+    expect(latest.large).toBe(200_000);
+    expect(t.ibnr).toBe(25);
+    expect(t.reported).toBe(200_500);
+    expect(t.ultimate).toBe(200_525);
+  });
+
+  it('gives a scheme its share using the book factors', () => {
+    const dev = { ...chainLadder(claims, NOW), method: 'chain-ladder' as const };
+    expect(ibnrFor(claims, dev, NOW, 0)).toBe(25);
+    expect(ibnrFor(claims.slice(0, 4), dev, NOW, 0)).toBe(0);
+  });
+
+  it('falls back to a flat share of paid claims when the book is too thin', () => {
+    const state = { claims: Object.fromEntries(claims.map((c) => [c.id, c])) } as unknown as State;
+    const dev = development(state, NOW);
+    expect(dev.method).toBe('flat');
+    expect(ibnrFor(claims, dev, NOW, 10_000)).toBe(Math.round(10_000 * FLAT_IBNR));
+  });
+
+  it('runs chain-ladder on the synthetic book, and scheme IBNR adds up to the book', () => {
+    const s = make();
+    const dev = development(s.state, ANCHOR);
+    expect(dev.method).toBe('chain-ladder');
+    expect(dev.factors[0]).toBeGreaterThan(1);
+    expect(dev.ibnr).toBeGreaterThan(0);
+    const p = portfolio(s.state, ANCHOR);
+    expect(Math.abs(p.ibnr - dev.ibnr)).toBeLessThanOrEqual(dev.ibnr * 0.05);
+  });
+});
+
+describe('provider benchmarks', () => {
+  it('finds the provider that bills more for the same diagnoses, and leaves the rest alone', () => {
+    const s = make();
+    const { rows } = providerBenchmarks(s.state, ANCHOR);
+    const ziwa = rows.find((r) => r.id === 'PRV-107')!;
+    expect(ziwa.costIndex!).toBeGreaterThan(1.07);
+    expect(ziwa.signals.some((x) => x.includes('more than peers'))).toBe(true);
+    for (const r of rows.filter((x) => x.id !== 'PRV-107' && x.costIndex !== null)) expect(Math.abs(r.costIndex! - 1)).toBeLessThan(0.06);
+    expect(rows.find((r) => r.id === 'PRV-105')!.costIndex).toBeNull();   // the only dental clinic has no peers
+  });
+});
+
+describe('mid-year early warning', () => {
+  it('projects the rest of the year at a credibility blend of the scheme and the book', () => {
+    // Half the year earned at 120%; 180 member-years gives Z = 180 / (180 + 180) = 0.5.
+    // Rest of year at 0.5 x 120% + 0.5 x 60% = 90%, so (60 + 50 x 0.9) / 100 = 105%.
+    const p = projectLossRatio({ earned: 50, incurred: 60, annual: 100, memberYears: 180, bookLossRatio: 0.6 });
+    expect(p.z).toBeCloseTo(0.5, 10);
+    expect(p.restRatio).toBeCloseTo(0.9, 10);
+    expect(p.projected).toBeCloseTo(1.05, 10);
+  });
+
+  it('lists schemes on track to miss target, worst first, each with a reason', () => {
+    const s = make();
+    const { rows } = earlyWarning(s.state, ANCHOR);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0].band).toBe('act');
+    const firstWatch = rows.findIndex((r) => r.band === 'watch');
+    if (firstWatch >= 0) expect(rows.slice(firstWatch).every((r) => r.band === 'watch')).toBe(true);
+    for (const r of rows) {
+      expect(r.daysIn).toBeGreaterThanOrEqual(WARNING_MIN_DAYS);
+      expect(r.projected).toBeGreaterThan(0.65);
+      expect(r.reasons.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('says nothing about a scheme too early in its year', () => {
+    const s = make();
+    const young = Object.values(s.state.schemes).find((x) => x.status === 'live' && (ANCHOR - Date.parse(x.startDate)) / 86_400_000 < WARNING_MIN_DAYS);
+    if (young) expect(schemeOutlook(s.state, young.id, ANCHOR)).toBeNull();
   });
 });

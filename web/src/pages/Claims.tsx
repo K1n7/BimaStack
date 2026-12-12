@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Badge, Button, Callout, DataTable, DescriptionList, FilterTabs, MetricTile, PageHeader, Pagination, Panel, SearchField, TextArea, TextField } from '../ui';
-import { useLedger, useSession } from '../app/ledger';
+import { useLedger, useNow, useSession } from '../app/ledger';
+import { BENCHMARK_COST_SIGNAL, providerBenchmarks } from '../domain/analytics';
 import { decideClaim } from '../domain/commands';
 import { RULE_CATALOGUE, remainingBalance } from '../domain/fraud';
 import { CLAIMS_AUTHORITY_LIMIT, can } from '../domain/permissions';
@@ -126,9 +127,13 @@ export function ClaimDetail() {
   );
 }
 
+const signedPct = (x: number) => `${x >= 0 ? '+' : '−'}${Math.abs(Math.round(x * 100))}%`;
+
 export function FraudPage() {
   const s = useLedger();
   const nav = useNavigate();
+  const now = useNow(60_000);
+  const bench = useMemo(() => providerBenchmarks(s, now), [s, now]);
   const flagged = Object.values(s.claims).filter((c) => c.score >= 20).sort((a, b) => b.score - a.score);
   const byRule = RULE_CATALOGUE.map((r) => ({ ...r, n: flagged.filter((c) => c.hits.some((h) => h.rule === r.id)).length }));
   const byProvider = Object.values(s.providers).map((p) => ({ ...p, n: flagged.filter((c) => c.providerId === p.id).length, all: Object.values(s.claims).filter((c) => c.providerId === p.id).length })).filter((p) => p.n).sort((a, b) => b.n - a.n);
@@ -156,6 +161,20 @@ export function FraudPage() {
           </Panel>
         </>}
       />
+      <Panel title="Provider benchmarks, last 12 months" flush
+        description="Each provider's cost per claim against what other providers bill for the same diagnoses, with large claims left out. Rules check one claim; this looks for a pattern across many. A signal is a reason to look, not a finding.">
+        <DataTable rows={bench.rows} rowKey={(r) => r.id} empty="No claims in the last 12 months."
+          columns={[
+            { key: 'p', header: 'Provider', render: (r) => <div className="cell-title"><strong>{r.name}</strong><span>Tier {r.tier} · {r.county}</span></div> },
+            { key: 'c', header: 'Claims', align: 'right', render: (r) => <span className="num">{r.claims}</span> },
+            { key: 'v', header: 'Visits per member', align: 'right', render: (r) => <span className="num">{r.visitsPerMember.toFixed(2)}</span> },
+            { key: 'x', header: 'Cost vs peers', align: 'right', render: (r) => r.costIndex === null ? <span className="muted">No peers</span>
+              : r.costIndex >= BENCHMARK_COST_SIGNAL ? <Badge tone="warning">{signedPct(r.costIndex - 1)}</Badge> : <span className="num">{signedPct(r.costIndex - 1)}</span> },
+            { key: 't', header: 'Above tariff', align: 'right', render: (r) => <span className="num">{r.aboveTariff}</span> },
+            { key: 's', header: 'Signals', width: '40%', render: (r) => r.signals.length ? <ul className="signal-list">{r.signals.map((x) => <li key={x}>{x}</li>)}</ul> : <span className="muted">None</span> },
+          ]} />
+        <p className="hint pad">Across the book, members see the same provider {bench.bookVisitsPerMember.toFixed(2)} times a year on average.</p>
+      </Panel>
     </div>
   );
 }

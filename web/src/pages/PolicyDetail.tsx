@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Badge, Button, Callout, DataTable, DescriptionList, Drawer, MetricTile, PageHeader, Panel, SearchField, Tabs, Timeline } from '../ui';
 import { store, useLedger, useNow, useSession } from '../app/ledger';
-import { ageBandTable, antiSelection, displayStatus, onCover, schemeExperience } from '../domain/analytics';
+import { ageBandTable, antiSelection, displayStatus, onCover, schemeExperience, schemeOutlook } from '../domain/analytics';
 import { canActInFailsafe, REASONS } from '../domain/commands';
 import { PLANS, benefitLabel } from '../domain/rating';
 import { can } from '../domain/permissions';
@@ -35,6 +35,7 @@ export function PolicyDetail() {
   const [open, setOpen] = useState<null | { kind: 'add' | 'delete' | 'move' | 'member' | 'correct' | 'reverse'; member?: Member; target?: { type: 'scheme' | 'endorsement' | 'member'; id: string } }>(null);
   const scheme = s.schemes[id];
   const exp = useMemo(() => (scheme ? schemeExperience(s, id, now) : null), [s, id, now, scheme]);
+  const outlook = useMemo(() => (scheme ? schemeOutlook(s, id, now) : null), [s, id, now, scheme]);
   if (!scheme || !exp) return <NotFound what="policy" />;
   if (persona.role === 'intermediary' && scheme.intermediaryId !== persona.scope) return <NotFound what="policy" />;
 
@@ -88,7 +89,10 @@ export function PolicyDetail() {
             <MetricTile label="Lives on cover" value={exp.lives} sub={`${members.filter((m) => m.relation === 'principal' && onCover(m)).length} principals`} />
             <MetricTile label="Premium billed" value={kes(exp.billed)} sub={`${kes(exp.earned)} earned`} />
             <MetricTile label="Incurred claims" value={kes(exp.incurred)} sub={`Paid ${kes(exp.paid)} · outstanding ${kes(exp.outstanding)} · IBNR ${kes(exp.ibnr)}`} />
-            <MetricTile label="Loss ratio" value={exp.earned ? pct(exp.lossRatio) : '—'} sub="Target 65%" info="Incurred divided by earned premium. Each claim is capped at KES 400,000 for experience." />
+            <MetricTile label="Loss ratio" value={exp.earned ? pct(exp.lossRatio) : '—'}
+              sub={outlook ? `On track for ${pct(outlook.projected, 0)} by year end` : 'Target 65%'}
+              delta={outlook && outlook.band !== 'ok' ? { label: outlook.band === 'act' ? 'Act' : 'Watch', tone: outlook.band === 'act' ? 'danger' : 'neutral', direction: 'up' } : undefined}
+              info="Incurred divided by earned premium; each claim is capped at KES 400,000 for experience. The year-end projection adds the rest of the year at a blend of this scheme's loss ratio and the book's, weighted by its size. Target 65%." />
           </Grid>
           <TwoCol
             main={<>

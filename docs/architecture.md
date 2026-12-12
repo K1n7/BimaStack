@@ -7,7 +7,7 @@ BimaStack's web app is a single-page React app with no server. Everything runs i
 ```
 pages/ and components/   React screens. Read state, call commands. No rules here.
 app/                     Session (who is signed in), navigation, the shell, scoping for client and partner roles.
-domain/                  Plain TypeScript. Types, rating, failsafe, fraud, permissions, commands, analytics, ledger, store.
+domain/                  Plain TypeScript. Types, rating, failsafe, fraud, permissions, commands, analytics, reserving, ledger, store.
 ui/                      The BimaStack design system, copied from ../design-system at build time.
 ```
 

@@ -4,7 +4,9 @@ import { seed } from './synthetic';
 import { sweep, type NewEvent, RuleError } from './commands';
 import { format } from './ids';
 
-const KEY = 'bimastack.ledger.v1';
+// v2: claims now arrive with realistic reporting delays, so a demo saved on v1 starts afresh.
+const KEY = 'bimastack.ledger.v2';
+const RETIRED_KEYS = ['bimastack.ledger.v1'];
 
 interface Saved { seed: number; anchor: number; events: LedgerEvent[] }
 
@@ -25,6 +27,7 @@ export class LedgerStore {
 
   constructor(opts: { storage?: Storage | null; seed?: number; anchor?: number } = {}) {
     this.storage = opts.storage === undefined ? browserStorage() : opts.storage;
+    try { for (const k of RETIRED_KEYS) this.storage?.removeItem(k); } catch { /* blocked storage: nothing to clear */ }
     let saved: Saved | null = null;
     try { saved = this.storage ? JSON.parse(this.storage.getItem(KEY) ?? 'null') : null; } catch { saved = null; }
     this.seedValue = saved?.seed ?? opts.seed ?? 20261210;

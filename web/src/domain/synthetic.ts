@@ -46,6 +46,9 @@ export const PROVIDERS: Provider[] = [
   { id: 'PRV-108', name: 'Mlimani Nursing Home', tier: 2, county: 'Nyeri' },
 ];
 
+/** Stretches a 0–12 day draw into each benefit's reporting delay: outpatient up to 18 days, inpatient up to 60. */
+const REPORTING_LAG: Record<BenefitHead, number> = { outpatient: 1.5, dental: 2.5, optical: 2.5, maternity: 4, inpatient: 5 };
+
 /** Fixed schemes from the underwriter workspace design, then generated ones. */
 const NAMED: [string, string, string, string][] = [
   ['Kilimani Dental Partners Ltd', 'Healthcare', 'Nairobi', 'INT-001'],
@@ -218,16 +221,22 @@ export function seed(seedValue = 20261210, anchorMs = Date.now()): Seeded {
           if (plan === 'ESS' && (benefit === 'dental' || benefit === 'optical')) benefit = 'outpatient';
           if (m.relation !== 'child' && m.sex === 'F' && age < 42 && plan !== 'ESS' && rnd() < 0.04 && exposureDays > 300) benefit = 'maternity';
           const [code, dx, mean] = pick(DIAGNOSES[benefit]);
-          const tariff = Math.round(mean * Math.exp((rnd() - 0.5) * 0.6) / 10) * 10;
+          const base = Math.round(mean * Math.exp((rnd() - 0.5) * 0.6) / 10) * 10;
           const svcMs = Date.parse(start) + int(1, Math.max(1, exposureDays - 1)) * DAY;
           const service = date(svcMs);
-          const sub = iso(svcMs + int(0, 12) * DAY + int(8, 17) * HOUR);
+          // Reporting delay by benefit: smart-card outpatient arrives within days, inpatient bills take weeks.
+          const sub = iso(svcMs + Math.round(int(0, 12) * REPORTING_LAG[benefit]) * DAY + int(8, 17) * HOUR);
           const prov = benefit === 'dental' ? 'PRV-105' : benefit === 'optical' ? 'PRV-106' : pick(PROVIDERS.slice(0, 4).concat(PROVIDERS.slice(6)).map((p) => p.id));
+          // Service intensity: Ziwa Medical Centre bills more per outpatient visit than its peers for the same
+          // diagnoses. Each bill matches its agreed tariff, so no claim rule fires; only benchmarking shows it.
+          const tariff = prov === 'PRV-107' && benefit === 'outpatient' ? Math.round(base * 1.12 / 10) * 10 : base;
           const recent = Date.parse(sub) > anchorMs - 9 * DAY;
           const c: Claim = {
-            id: next('claim'), schemeId: id, memberId: m.id, providerId: prov, benefit, serviceDate: service, submittedAt: Date.parse(sub) > anchorMs ? iso(anchorMs - int(1, 30) * 60_000) : sub,
+            id: next('claim'), schemeId: id, memberId: m.id, providerId: prov, benefit, serviceDate: service, submittedAt: sub,
             icd10: code, diagnosis: dx, billed: tariff, tariff, invoiceNo: `INV-${int(10000, 99999)}`, status: recent ? 'received' : 'paid', hits: [], score: 0,
           };
+          // A claim that would reach us after today has not been reported yet: it is the IBNR the reserve estimates.
+          if (Date.parse(sub) > anchorMs) continue;
           if (!recent) { c.approved = tariff; c.decidedBy = 'Brian Kiprono'; c.decidedAt = iso(Date.parse(c.submittedAt) + 2 * DAY); }
           claims[c.id] = c;
         }
