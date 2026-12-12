@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ActionBar, Badge, Button, Callout, DataTable, DateField, DescriptionList, FilterTabs, FormSection, IconButton,
-  OptionCard, PageHeader, Pagination, Panel, SearchField, SelectField, Stepper, StatusChip, TextArea, TextField,
+  OptionCard, PageHeader, Pagination, Panel, SearchField, SelectField, Stepper, StatusChip, TextField,
 } from '../ui';
 import { store, useLedger, useSession } from '../app/ledger';
 import { PLANS, RULES, checkCensus, rateCensus, benefitLabel, ageAt, ageBand, annualRate } from '../domain/rating';
@@ -11,6 +11,7 @@ import type { CensusLine, PlanCode, Quote, Relation, Sex } from '../domain/types
 import { BENEFIT_HEADS } from '../domain/types';
 import { can } from '../domain/permissions';
 import { IdLink, NotFound, Row, Stack, TwoCol } from '../components/common';
+import { CensusImport } from '../components/census-import';
 import { date, dateTime, kes, todayIso } from '../lib/format';
 import { matches, useParam, usePager } from '../lib/hooks';
 
@@ -75,24 +76,7 @@ export function sampleCensus(start: string): CensusLine[] {
   return out;
 }
 
-/** Paste rows of name, relation, sex, date of birth. A dependant belongs to the principal above it. */
-export function parseCensus(text: string): { lines: CensusLine[]; skipped: number } {
-  const lines: CensusLine[] = [];
-  let skipped = 0, principal = -1;
-  for (const raw of text.split(/\r?\n/)) {
-    const cells = raw.split(/[,\t;]/).map((c) => c.trim());
-    if (cells.length < 4 || /^name$/i.test(cells[0])) { if (raw.trim()) skipped++; continue; }
-    const [name, rel, sex, dob] = cells;
-    const relation = (rel.toLowerCase().startsWith('p') || rel.toLowerCase() === 'employee' ? 'principal' : rel.toLowerCase().startsWith('s') ? 'spouse' : rel.toLowerCase().startsWith('c') ? 'child' : '') as Relation | '';
-    if (!relation || !/^\d{4}-\d{2}-\d{2}$/.test(dob)) { skipped++; continue; }
-    if (relation === 'principal') principal = lines.length;
-    lines.push({ name, relation, sex: sex.toUpperCase().startsWith('F') ? 'F' : 'M', dob, family: relation === 'principal' ? lines.length : principal });
-  }
-  return { lines, skipped };
-}
-
 function CensusEditor({ census, setCensus, start }: { census: CensusLine[]; setCensus: (c: CensusLine[]) => void; start: string }) {
-  const [paste, setPaste] = useState('');
   const issues = checkCensus(census, start);
   const set = (i: number, patch: Partial<CensusLine>) => {
     const next = census.map((l, j) => (j === i ? { ...l, ...patch } : l));
@@ -138,9 +122,8 @@ function CensusEditor({ census, setCensus, start }: { census: CensusLine[]; setC
             );
           })}
         </div>
-      ) : <p className="hint">No members yet. Load the sample, add rows, or paste a census below.</p>}
-      <TextArea label="Paste a census" hint="One person per line: name, relation, sex, date of birth (YYYY-MM-DD). A spouse or child belongs to the principal above it." rows={4} value={paste} onChange={(e) => setPaste(e.target.value)} placeholder={'Jane Wairimu, principal, F, 1988-04-12\nPaul Wairimu, spouse, M, 1986-09-03\nAmani Wairimu, child, F, 2016-02-20'} />
-      <Row><Button variant="secondary" icon="plus" disabled={!paste.trim()} onClick={() => { const r = parseCensus(paste); setCensus([...census, ...r.lines.map((l) => ({ ...l, family: l.family + census.length }))]); setPaste(''); }}>Add pasted rows</Button></Row>
+      ) : <p className="hint">No members yet. Import the client's spreadsheet, load the sample, or add rows.</p>}
+      <CensusImport start={start} onAdd={(lines) => setCensus([...census, ...lines.map((l) => ({ ...l, family: l.family + census.length }))])} />
     </Stack>
   );
 }
