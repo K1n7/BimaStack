@@ -2,10 +2,10 @@
 import type { CommissionEntry, LedgerEvent, Put, State } from './ledger';
 import type {
   Actor, Approval, BenefitHead, CensusLine, Claim, DebitNote, Endorsement, Failsafe, FailsafeKind,
-  ImpactLine, LifecycleStatus, Member, PlanCode, Quote, ReasonCode, Relation, ReversalRequest, Scheme, Segment, Sex,
+  ImpactLine, LifecycleStatus, Member, PlanCode, Quote, ReasonCode, Relation, ReversalRequest, Scheme, Segment, Sex, PricingTerms,
 } from './types';
 import { format, type IdKind } from './ids';
-import { PLANS, RULES, ageAt, annualRate, checkCensus, deletionRefund, fmt, proRata, rateCensus, renewalLoading, daysBetween } from './rating';
+import { PLANS, RULES, aPct, ageAt, annualRate, checkCensus, deletionRefund, fmt, proRata, rateCensus, renewalLoading, daysBetween } from './rating';
 import { REVERSAL_EXPIRY_HOURS, WINDOW_LABEL } from './failsafe';
 import { CLAIMS_AUTHORITY_LIMIT, REFUND_APPROVAL_THRESHOLD, can } from './permissions';
 import { evaluateClaim } from './fraud';
@@ -112,49 +112,95 @@ export function createQuote(state: State, actor: Actor, input: QuoteInput, now: 
   }
   events.push({
     actor, type: 'quote_created', subject: { type: 'quote', id: quote.id, label: quote.schemeName },
-    summary: `Quoted ${quote.schemeName}: ${input.census.length} lives on ${planName(input.plan)}, KES ${fmt(r.net)} a year${input.discountPct ? ` after a ${input.discountPct}% discount` : ''}.`,
+    summary: `Quoted ${quote.schemeName}: ${input.census.length} lives on ${planName(input.plan)}, KES ${fmt(r.net)} a year${input.discountPct ? ` after ${aPct(input.discountPct)} discount` : ''}.`,
     put, mandate: `${mandate}% discount authority`,
   });
-  if (quote.approvalId) events.push({ actor, type: 'approval_requested', subject: { type: 'approval', id: quote.approvalId, label: quote.schemeName }, summary: `Asked management to approve a ${input.discountPct}% discount on ${quote.schemeName}.` });
+  if (quote.approvalId) events.push({ actor, type: 'approval_requested', subject: { type: 'approval', id: quote.approvalId, label: quote.schemeName }, summary: `Asked management to approve ${aPct(input.discountPct)} discount on ${quote.schemeName}.` });
   return c.withCounters(events);
 }
 
-export function decideApproval(state: State, actor: Actor, id: string, approve: boolean, note: string, now: number): NewEvent[] {
+/** The loading and discount a pricing request asked for. Older quote requests carry none, so the quote's own terms stand in. */
+export function requestedTerms(state: State, a: Approval): PricingTerms | null {
+  if (a.kind !== 'discount' && a.kind !== 'renewal_discount') return null;
+  const p = a.payload as Partial<PricingTerms> | undefined;
+  if (p && typeof p.loadingPct === 'number' && typeof p.discountPct === 'number') return { loadingPct: p.loadingPct, discountPct: p.discountPct };
+  const q = (a.subjectType ?? 'quote') === 'quote' ? state.quotes[a.subjectId] : undefined;
+  return q ? { loadingPct: q.loadingPct, discountPct: q.discountPct } : null;
+}
+
+/** What the record would cost at the given terms: the quote's annual premium, the endorsement's debit, or the renewal premium. */
+export function premiumAtTerms(state: State, a: Approval, t: PricingTerms, now: number): number | null {
+  const at = (base: number) => Math.round(base * (1 + t.loadingPct / 100) * (1 - t.discountPct / 100));
+  if (a.kind === 'renewal_discount') return state.schemes[a.subjectId] ? at(renewalProposal(state, a.subjectId, now).base) : null;
+  if (a.kind !== 'discount') return null;
+  if (a.subjectType === 'endorsement') { const e = state.endorsements[a.subjectId]; return e ? at(e.pricing?.basePremium ?? e.premiumDelta) : null; }
+  const q = state.quotes[a.subjectId];
+  return q ? rateCensus(q.census, q.plan, q.startDate, t.discountPct, t.loadingPct).net : null;
+}
+
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+const termsText = (t: PricingTerms) => `${t.loadingPct}% loading and ${t.discountPct}% discount`;
+
+/**
+ * Approves or rejects a request. On a pricing request, management may approve different terms from those asked
+ * for (another loading, or a different discount up to the maximum); the approved terms are what apply, and the
+ * change needs a note so the underwriter knows why.
+ */
+export function decideApproval(state: State, actor: Actor, id: string, approve: boolean, note: string, now: number, terms?: PricingTerms): NewEvent[] {
   need(actor, 'approval.decide');
   const c = new Ctx(state, actor, now);
   const a = state.approvals[id] ?? fail('That approval no longer exists.');
   if (a.status !== 'pending') fail('This request has already been decided.');
   if (a.requestedBy === actor.name) fail('You raised this request, so another manager has to decide it.');
   if (!approve && !note.trim()) fail('Give a reason for the rejection.');
-  const decided: Approval = { ...a, status: approve ? 'approved' : 'rejected', decidedBy: actor.name, decidedAt: c.iso, decisionNote: note.trim() };
+  const asked = requestedTerms(state, a);
+  const final = approve && asked ? (terms ?? asked) : null;
+  const changed = !!final && !!asked && (final.loadingPct !== asked.loadingPct || final.discountPct !== asked.discountPct);
+  if (terms && !asked) fail('Only a loading or discount request can be approved with different terms.');
+  if (final) checkTerms(final.loadingPct, final.discountPct, 'approval');
+  if (changed && !note.trim()) fail('You changed the terms, so say why in the note. The underwriter sees it.');
+  const decided: Approval = {
+    ...a, status: approve ? 'approved' : 'rejected', decidedBy: actor.name, decidedAt: c.iso, decisionNote: note.trim(), ...(final ? { terms: final } : {}),
+    ...(asked ? { payload: { ...a.payload, loadingPct: asked.loadingPct, discountPct: asked.discountPct } } : {}),
+  };
   const put: Put = { approvals: [decided] };
-  let summary = `${approve ? 'Approved' : 'Rejected'}: ${a.summary}`;
+  let summary = `${approve ? (changed ? 'Approved with changes' : 'Approved') : 'Rejected'}: ${a.summary}`;
+  if (changed) summary += ` Approved at ${termsText(final!)}, not the ${termsText(asked!)} asked for.`;
+  const changes = changed ? [
+    { field: 'loading', before: `${asked!.loadingPct}% asked`, after: `${final!.loadingPct}% approved` },
+    { field: 'discount', before: `${asked!.discountPct}% asked`, after: `${final!.discountPct}% approved` },
+  ] : undefined;
   if (a.kind === 'discount' && (a.subjectType ?? 'quote') === 'quote') {
     const q = state.quotes[a.subjectId];
     if (q) {
-      if (approve) put.quotes = [{ ...q, status: 'quoted' }];
-      else {
+      if (approve) {
+        const r = rateCensus(q.census, q.plan, q.startDate, final!.discountPct, final!.loadingPct);
+        put.quotes = [{ ...q, status: 'quoted', loadingPct: final!.loadingPct, discountPct: final!.discountPct, premium: r.net }];
+        if (changed) summary += ` The quote is now KES ${fmt(r.net)} a year.`;
+      } else {
         const disc = Math.min(q.discountPct, RULES.underwriterDiscountMandatePct);
         const r = rateCensus(q.census, q.plan, q.startDate, disc, q.loadingPct);
         put.quotes = [{ ...q, status: 'quoted', discountPct: disc, premium: r.net }];
-        summary += ` The quote was repriced at a ${disc}% discount.`;
+        summary += ` The quote was repriced at ${aPct(disc)} discount.`;
       }
     }
   }
   if (a.kind === 'discount' && a.subjectType === 'endorsement') {
     const e = state.endorsements[a.subjectId];
-    const asked = a.payload as { loadingPct: number; discountPct: number; reason: string } | undefined;
+    const why = (a.payload as { reason?: string } | undefined)?.reason ?? '';
     if (e && asked) {
-      const disc = approve ? asked.discountPct : Math.min(asked.discountPct, RULES.underwriterDiscountMandatePct);
-      const priced = priceEndorsement(state, e, asked.loadingPct, disc, asked.reason, a.requestedBy, c.iso);
+      const load = approve ? final!.loadingPct : asked.loadingPct;
+      const disc = approve ? final!.discountPct : Math.min(asked.discountPct, RULES.underwriterDiscountMandatePct);
+      const priced = priceEndorsement(state, e, load, disc, changed ? `${why}; terms set by ${actor.name}: ${note.trim()}` : why, a.requestedBy, c.iso);
       put.endorsements = [priced.endorsement];
       put.notes = [priced.note];
-      summary += ` Debit note ${priced.note.id} is now KES ${fmt(priced.note.amount)}${approve ? '' : ` at a ${disc}% discount`}.`;
+      summary += ` Debit note ${priced.note.id} is now KES ${fmt(priced.note.amount)}${approve ? '' : ` at ${aPct(disc)} discount`}.`;
     }
   }
-  if (a.kind === 'renewal_discount') {
-    const asked = a.payload as { loadingPct: number; discountPct: number } | undefined;
-    if (asked) summary += approve ? ` ${a.requestedBy} can now renew at a ${asked.discountPct}% discount.` : ` The renewal stays within the ${RULES.underwriterDiscountMandatePct}% mandate.`;
+  if (a.kind === 'renewal_discount' && asked) {
+    summary += approve
+      ? ` ${a.requestedBy} can now renew at up to ${aPct(final!.discountPct)} discount${final!.loadingPct ? ` with at least ${aPct(final!.loadingPct)} loading` : ''}.`
+      : ` The renewal stays within the ${RULES.underwriterDiscountMandatePct}% mandate.`;
   }
   if (a.kind === 'refund' && approve) {
     const e = state.endorsements[a.subjectId];
@@ -163,7 +209,7 @@ export function decideApproval(state: State, actor: Actor, id: string, approve: 
     summary += ` Credit note ${note2.id} issued.`;
   }
   if (a.kind === 'member_request') put.approvals = [{ ...decided, status: approve ? 'approved' : 'rejected' }];
-  return c.withCounters([{ actor, type: 'approval_decided', subject: { type: 'approval', id, label: a.summary }, summary, reason: note.trim() || undefined, put, mandate: 'Management' }]);
+  return c.withCounters([{ actor, type: 'approval_decided', subject: { type: 'approval', id, label: a.summary }, summary, reason: note.trim() || undefined, put, mandate: 'Management', ...(changes ? { changes } : {}) }]);
 }
 
 // ---------------------------------------------------------------- pricing adjustments (UW-07)
@@ -222,7 +268,7 @@ export function adjustQuotePricing(state: State, actor: Actor, quoteId: string, 
     changes: [{ field: 'loading', before: `${q.loadingPct}%`, after: `${loadingPct}%` }, { field: 'discount', before: `${q.discountPct}%`, after: `${discountPct}%` }, { field: 'premium', before: `KES ${fmt(q.premium)}`, after: `KES ${fmt(r.net)}` }],
     put: { quotes: [updated], approvals: [...withdrawPending(state, q.id, c.iso), ...(approval ? [approval] : [])] },
   }];
-  if (approval) events.push({ actor, type: 'approval_requested', subject: { type: 'approval', id: approval.id, label: q.schemeName }, summary: `Asked management to approve a ${discountPct}% discount on ${q.schemeName}.` });
+  if (approval) events.push({ actor, type: 'approval_requested', subject: { type: 'approval', id: approval.id, label: q.schemeName }, summary: `Asked management to approve ${aPct(discountPct)} discount on ${q.schemeName}.` });
   return c.withCounters(events);
 }
 
@@ -245,7 +291,7 @@ export function adjustEndorsementPricing(state: State, actor: Actor, endorsement
     };
     return c.withCounters([
       { actor, type: 'approval_requested', subject: { type: 'approval', id: approval.id, label: s.name }, schemeId: s.id,
-        summary: `Asked management to approve a ${discountPct}% discount on endorsement ${e.id} for ${s.name}.`, reason: reason.trim(),
+        summary: `Asked management to approve ${aPct(discountPct)} discount on endorsement ${e.id} for ${s.name}.`, reason: reason.trim(),
         put: { approvals: [...withdrawPending(state, e.id, c.iso), approval], endorsements: [{ ...e, approvalId: approval.id }] } },
     ]);
   }
@@ -262,7 +308,7 @@ export function adjustEndorsementPricing(state: State, actor: Actor, endorsement
 /** The newest approved renewal discount for a scheme that covers the discount asked for, if any. */
 export function approvedRenewalDiscount(state: State, schemeId: string, discountPct: number): Approval | undefined {
   return Object.values(state.approvals)
-    .filter((a) => a.kind === 'renewal_discount' && a.subjectId === schemeId && a.status === 'approved' && ((a.payload as { discountPct?: number } | undefined)?.discountPct ?? 0) >= discountPct)
+    .filter((a) => a.kind === 'renewal_discount' && a.subjectId === schemeId && a.status === 'approved' && (a.terms?.discountPct ?? (a.payload as { discountPct?: number } | undefined)?.discountPct ?? 0) >= discountPct)
     .sort((a, b) => (b.decidedAt ?? '').localeCompare(a.decidedAt ?? ''))[0];
 }
 
@@ -272,7 +318,7 @@ export function requestRenewalDiscount(state: State, actor: Actor, schemeId: str
   const s = state.schemes[schemeId] ?? fail('Scheme not found.');
   if (s.renewedTo) fail('This scheme has already been renewed.');
   checkTerms(loadingPct, discountPct, reason);
-  if (discountPct <= RULES.underwriterDiscountMandatePct) fail(`A ${discountPct}% discount is within your mandate: renew directly.`);
+  if (discountPct <= RULES.underwriterDiscountMandatePct) fail(`${cap(aPct(discountPct))} discount is within your mandate: renew directly.`);
   const approval: Approval = {
     id: c.id('approval'), kind: 'renewal_discount', subjectType: 'scheme', subjectId: s.id,
     summary: `${discountPct}% renewal discount on ${s.name}, above the ${RULES.underwriterDiscountMandatePct}% underwriter mandate.`,
@@ -280,7 +326,7 @@ export function requestRenewalDiscount(state: State, actor: Actor, schemeId: str
   };
   return c.withCounters([{
     actor, type: 'approval_requested', subject: { type: 'approval', id: approval.id, label: s.name }, schemeId: s.id,
-    summary: `Asked management to approve a ${discountPct}% renewal discount on ${s.name}.`, reason: reason.trim(),
+    summary: `Asked management to approve ${aPct(discountPct)} renewal discount on ${s.name}.`, reason: reason.trim(),
     put: { approvals: [...withdrawPending(state, s.id, c.iso), approval] },
   }]);
 }
@@ -458,9 +504,13 @@ export function renewScheme(state: State, actor: Actor, schemeId: string, loadin
   const s = state.schemes[schemeId] ?? fail('Scheme not found.');
   if (s.renewedTo) fail('This scheme has already been renewed.');
   const p = renewalProposal(state, schemeId, now);
-  if (loadingPct !== p.rec.loadingPct && !overrideReason.trim()) fail('You changed the suggested loading, so record the reason.');
   const approved = discountPct > RULES.underwriterDiscountMandatePct ? approvedRenewalDiscount(state, schemeId, discountPct) : undefined;
-  if (discountPct > RULES.underwriterDiscountMandatePct && !approved) fail(`A ${discountPct}% discount is above the ${RULES.underwriterDiscountMandatePct}% mandate. Send it to management for approval first.`);
+  if (discountPct > RULES.underwriterDiscountMandatePct && !approved) fail(`${cap(aPct(discountPct))} discount is above the ${RULES.underwriterDiscountMandatePct}% mandate. Send it to management for approval first.`);
+  const floor = approved?.terms?.loadingPct ?? 0;
+  if (approved && loadingPct < floor) fail(`${approved.decidedBy} approved this discount with at least ${aPct(floor)} loading.`);
+  // A loading management set on approval is its own reason; any other change from the suggestion needs one.
+  const setByManagement = !!approved?.terms && loadingPct === floor;
+  if (loadingPct !== p.rec.loadingPct && !setByManagement && !overrideReason.trim()) fail('You changed the suggested loading, so record the reason.');
   if (loadingPct > RULES.maxLoadingPct) fail(`Loading is capped at ${RULES.maxLoadingPct}%.`);
   const fs = c.failsafe('renewal');
   const end = new Date(Date.parse(p.nextStart) + 364 * DAY).toISOString().slice(0, 10);
@@ -471,8 +521,9 @@ export function renewScheme(state: State, actor: Actor, schemeId: string, loadin
   return c.withCounters([
     {
       actor, type: 'renewal_bound', subject: { type: 'scheme', id: s.id, label: s.name }, schemeId,
-      summary: `Renewed ${s.name} from ${p.nextStart} at KES ${fmt(premium)} with a ${loadingPct}% loading${discountPct ? ` and ${discountPct}% discount` : ''}.`,
-      reason: overrideReason.trim() || undefined, mandate: approved ? `Discount approved by ${approved.decidedBy} (${approved.id})` : `${RULES.underwriterDiscountMandatePct}% discount authority`,
+      summary: `Renewed ${s.name} from ${p.nextStart} at KES ${fmt(premium)} with ${aPct(loadingPct)} loading${discountPct ? ` and ${discountPct}% discount` : ''}.`,
+      reason: overrideReason.trim() || (setByManagement && loadingPct !== p.rec.loadingPct ? `Loading set by ${approved!.decidedBy} on approval ${approved!.id}` : undefined),
+      mandate: approved ? `Discount approved by ${approved.decidedBy} (${approved.id})` : `${RULES.underwriterDiscountMandatePct}% discount authority`,
       changes: [{ field: 'loading', before: `${s.loadingPct}%`, after: `${loadingPct}%` }, { field: 'suggested loading', before: '', after: `${p.rec.loadingPct}%` }, { field: 'period', before: `${s.startDate} to ${s.endDate}`, after: `${p.nextStart} to ${end}` }],
       put: { schemes: [renewed], notes: [dn], members: live.map((m) => ({ ...m, startDate: m.startDate })) },
     },

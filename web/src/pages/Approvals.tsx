@@ -8,6 +8,7 @@ import { WINDOW_LABEL } from '../domain/failsafe';
 import type { FailsafeKind, ReversalRequest } from '../domain/types';
 import { ImpactTable, ReversalBadge } from './Reversals';
 import { pricingSubject } from './Pricing';
+import { ApprovalActions } from '../components/pricing';
 import { ago, dateTime, kes, left } from '../lib/format';
 import { useParam } from '../lib/hooks';
 
@@ -65,7 +66,7 @@ export function ApprovalsPage() {
                   columns={[
                     { key: 's', header: 'Request', render: (a) => { const sub = a.kind === 'refund' ? { label: `Endorsement ${a.subjectId}`, to: `/policies/${s.endorsements[a.subjectId]?.schemeId ?? ''}` } : pricingSubject(a, s); const why = (a.payload as { reason?: string } | undefined)?.reason; return <div className="cell-title"><strong>{a.summary}</strong><span>{KIND_LABEL[a.kind] ?? a.kind} · <Link to={sub.to}>Open {sub.label.charAt(0).toLowerCase() + sub.label.slice(1)}</Link> · {a.requestedBy}, {ago(a.requestedAt, now)}{why ? ` · “${why}”` : ''}</span></div>; } },
                     { key: 'a', header: 'Amount', align: 'right', render: (a) => a.amount ? <span className="num">{kes(a.amount)}</span> : <span className="muted">At renewal</span> },
-                    { key: 'x', header: '', align: 'right', render: (a) => <div className="row"><Button size="sm" variant="ghost" disabled={a.requestedBy === actor.name} onClick={() => setDecide({ kind: 'approval', id: a.id, approve: false })}>Reject</Button><Button size="sm" disabled={a.requestedBy === actor.name} onClick={() => setDecide({ kind: 'approval', id: a.id, approve: true })}>Approve</Button></div> },
+                    { key: 'x', header: '', align: 'right', render: (a) => <ApprovalActions approval={a} /> },
                   ]} />
               </Panel>
             ) : null}

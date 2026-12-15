@@ -5,7 +5,7 @@ import { useLedger, useNow, useSession } from '../app/ledger';
 import { daysToExpiry, displayStatus, schemeExperience } from '../domain/analytics';
 import { approvedRenewalDiscount, renewalProposal, renewScheme, requestRenewalDiscount } from '../domain/commands';
 import { ApprovalActions } from '../components/pricing';
-import { RULES } from '../domain/rating';
+import { RULES, aPct } from '../domain/rating';
 import { can } from '../domain/permissions';
 import { Grid, NotFound, SchemeChip, TwoCol } from '../components/common';
 import { date, kes, pct } from '../lib/format';
@@ -62,12 +62,17 @@ export function RenewalWorkbench() {
   const [discWhy, setDiscWhy] = useState('');
   if (!scheme || !p) return <NotFound what="scheme" />;
   const mandate = RULES.underwriterDiscountMandatePct;
+  const L = loading ?? p.rec.loadingPct;
   const approved = discount > mandate ? approvedRenewalDiscount(s, id, discount) : undefined;
   const requests = Object.values(s.approvals).filter((a) => a.kind === 'renewal_discount' && a.subjectId === id).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
   const pendingReq = requests.find((a) => a.status === 'pending');
   const lastDecided = requests.find((a) => a.status === 'approved' || a.status === 'rejected');
+  const approvedTerms = lastDecided?.status === 'approved'
+    ? lastDecided.terms ?? { loadingPct: 0, discountPct: (lastDecided.payload as { discountPct: number }).discountPct } : undefined;
+  // Above the mandate, the discount rides on management's approval, and so does any loading it set.
+  const floorTerms = discount > mandate && approved?.terms && approved.terms.loadingPct > 0 ? approved.terms : undefined;
+  const setByManagement = !!approved?.terms && L === approved.terms.loadingPct;
   const needsApproval = discount > mandate && !approved;
-  const L = loading ?? p.rec.loadingPct;
   const newPremium = Math.round(p.base * (1 + L / 100) * (1 - discount / 100));
   const changed = L !== p.rec.loadingPct;
   const done = !!scheme.renewedTo || (scheme.status === 'failsafe' && scheme.failsafe?.kind === 'renewal');
@@ -86,8 +91,9 @@ export function RenewalWorkbench() {
         </Callout>
       ) : null}
       {!pendingReq && lastDecided && !done ? (
-        <Callout tone={lastDecided.status === 'approved' ? 'tip' : 'info'} title={`Renewal discount ${lastDecided.status} by ${lastDecided.decidedBy}`}>
-          {lastDecided.status === 'approved' ? `You can renew at up to ${(lastDecided.payload as { discountPct: number }).discountPct}% discount.` : `Renew within the ${mandate}% mandate.`}{lastDecided.decisionNote ? ` “${lastDecided.decisionNote}”` : ''}
+        <Callout tone={lastDecided.status === 'approved' ? 'tip' : 'info'} title={`Renewal discount ${lastDecided.status} by ${lastDecided.decidedBy}`}
+          action={approvedTerms && (L !== approvedTerms.loadingPct || discount !== approvedTerms.discountPct) && can(persona.role, 'renew') ? { label: 'Use these terms', onClick: () => { setLoading(approvedTerms.loadingPct); setDiscount(approvedTerms.discountPct); } } : undefined}>
+          {approvedTerms ? `You can renew at up to ${aPct(approvedTerms.discountPct)} discount${approvedTerms.loadingPct ? ` with at least ${aPct(approvedTerms.loadingPct)} loading` : ''}.` : `Renew within the ${mandate}% mandate.`}{lastDecided.decisionNote ? ` “${lastDecided.decisionNote}”` : ''}
         </Callout>
       ) : null}
       <TwoCol
@@ -109,10 +115,13 @@ export function RenewalWorkbench() {
         </>}
         rail={<Panel title="Renewal terms">
           <div className="stack" style={{ gap: 'var(--space-4)' }}>
-            <TextField label="Loading" type="number" width="short" suffix="%" value={L} max={RULES.maxLoadingPct} onChange={(e) => setLoading(Number(e.target.value) || 0)} hint={`Suggested ${p.rec.loadingPct}%. Capped at ${RULES.maxLoadingPct}%.`} />
+            <TextField label="Loading" type="number" width="short" suffix="%" value={L} max={RULES.maxLoadingPct} onChange={(e) => setLoading(Number(e.target.value) || 0)}
+              hint={floorTerms ? `At least ${floorTerms.loadingPct}%, as ${approved?.decidedBy} approved the discount. Capped at ${RULES.maxLoadingPct}%.` : `Suggested ${p.rec.loadingPct}%. Capped at ${RULES.maxLoadingPct}%.`}
+              error={floorTerms && L < floorTerms.loadingPct ? `The approved discount needs at least ${aPct(floorTerms.loadingPct)} loading.` : undefined} />
             <TextField label="Discount" type="number" width="short" suffix="%" value={discount} onChange={(e) => setDiscount(Number(e.target.value) || 0)} hint={`Up to ${mandate}% on your authority; up to ${RULES.maxDiscountPct}% with management approval.`} />
             {needsApproval && can(persona.role, 'renew') && !done ? <TextArea label="Why this discount" rows={3} value={discWhy} onChange={(e) => setDiscWhy(e.target.value)} hint="Management sees this with the request." /> : null}
-            {changed ? <TextArea label="Why you changed the loading" rows={3} value={why} onChange={(e) => setWhy(e.target.value)} hint="Recorded on the audit log with the suggestion." /> : null}
+            {changed && !setByManagement ? <TextArea label="Why you changed the loading" rows={3} value={why} onChange={(e) => setWhy(e.target.value)} hint="Recorded on the audit log with the suggestion." /> : null}
+            {changed && setByManagement ? <p className="hint">Loading set by {approved?.decidedBy} when approving the discount.</p> : null}
             <table className="simple-table"><tbody>
               <tr><td>{p.lives} lives at book rates</td><td className="r num">{kes(p.base)}</td></tr>
               <tr><td>Loading {L}%</td><td className="r num">{kes(p.base * L / 100)}</td></tr>
@@ -126,7 +135,7 @@ export function RenewalWorkbench() {
                 Send discount for approval
               </Button>
             ) : null}
-            {can(persona.role, 'renew') && !done && !needsApproval ? <Button icon="refresh" block disabled={changed && !why.trim()} onClick={() => { if (run((st, a, t) => renewScheme(st, a, id, L, discount, why, t), 'Renewal bound')) nav(`/policies/${id}`); }}>Bind renewal</Button> : null}
+            {can(persona.role, 'renew') && !done && !needsApproval ? <Button icon="refresh" block disabled={(changed && !setByManagement && !why.trim()) || (!!floorTerms && L < floorTerms.loadingPct)} onClick={() => { if (run((st, a, t) => renewScheme(st, a, id, L, discount, why, t), 'Renewal bound')) nav(`/policies/${id}`); }}>Bind renewal</Button> : null}
           </div>
         </Panel>}
       />

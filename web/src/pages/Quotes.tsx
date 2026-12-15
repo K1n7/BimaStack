@@ -5,9 +5,9 @@ import {
   OptionCard, PageHeader, Pagination, Panel, SearchField, SelectField, Stepper, StatusChip, TextField,
 } from '../ui';
 import { store, useLedger, useSession } from '../app/ledger';
-import { PLANS, RULES, checkCensus, rateCensus, benefitLabel, ageAt, ageBand, annualRate } from '../domain/rating';
+import { PLANS, RULES, aPct, checkCensus, rateCensus, benefitLabel, ageAt, ageBand, annualRate } from '../domain/rating';
 import { createQuote, bindQuote } from '../domain/commands';
-import type { CensusLine, PlanCode, Quote, Relation, Sex } from '../domain/types';
+import type { Approval, CensusLine, PlanCode, Quote, Relation, Sex } from '../domain/types';
 import { BENEFIT_HEADS } from '../domain/types';
 import { can } from '../domain/permissions';
 import { IdLink, NotFound, Row, Stack, TwoCol } from '../components/common';
@@ -264,7 +264,7 @@ export function QuoteDetail() {
           </div>
         </Callout>
       ) : null}
-      {approval && (approval.status === 'approved' || approval.status === 'rejected') ? <Callout tone={approval.status === 'approved' ? 'tip' : 'info'} title={`Discount ${approval.status} by ${approval.decidedBy}`}>{approval.decisionNote || ''}{approval.status === 'rejected' ? ` The quote was repriced at a ${q.discountPct}% discount.` : ''}</Callout> : null}
+      {approval && (approval.status === 'approved' || approval.status === 'rejected') ? <DecidedCallout approval={approval} discountPct={q.discountPct} /> : null}
       {canBind ? <Callout tone="info" title="Binding starts a 12-hour failsafe window">Cover is live straight away. Until the window ends, you can correct or reverse the scheme without approval, as long as no claims or payments are attached.</Callout> : null}
       <TwoCol
         main={<>
@@ -300,5 +300,19 @@ export function QuoteDetail() {
       {q.status === 'bound' ? <p className="hint">Bound as <IdLink to={`/policies/${q.schemeId}`}>{q.schemeId}</IdLink>. <StatusChip status="live" size="sm" /></p> : null}
       {todayIso() > q.startDate && q.status === 'quoted' ? <Callout tone="warning" title="The start date has passed">Binding will backdate cover to {date(q.startDate)}.</Callout> : null}
     </div>
+  );
+}
+
+/** What management decided on this quote's discount, including any terms it changed on approval. */
+function DecidedCallout({ approval, discountPct }: { approval: Approval; discountPct: number }) {
+  const asked = approval.payload as { loadingPct?: number; discountPct?: number } | undefined;
+  const t = approval.terms;
+  const changed = !!t && asked?.loadingPct !== undefined && (t.loadingPct !== asked.loadingPct || t.discountPct !== asked.discountPct);
+  if (approval.status === 'rejected') return <Callout tone="info" title={`Discount rejected by ${approval.decidedBy}`}>{approval.decisionNote ? `“${approval.decisionNote}” ` : ''}The quote was repriced at {aPct(discountPct)} discount.</Callout>;
+  return (
+    <Callout tone="tip" title={changed ? `Approved by ${approval.decidedBy} with changes` : `Discount approved by ${approval.decidedBy}`}>
+      {changed ? `Approved at ${aPct(t!.loadingPct)} loading and ${t!.discountPct}% discount, instead of the ${asked!.loadingPct}% loading and ${asked!.discountPct}% discount asked for. ` : ''}
+      {approval.decisionNote ? `“${approval.decisionNote}”` : ''}
+    </Callout>
   );
 }

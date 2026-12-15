@@ -172,6 +172,8 @@ export function renewalLoading(opts: { earned: number; incurred: number; memberY
 }
 
 export const fmt = (n: number) => Math.round(n).toLocaleString('en-KE');
+/** "a 10%" but "an 8%", "an 11%", "an 18%", "an 80%": the article goes by how the number is said. */
+export const aPct = (n: number) => `${/^8/.test(String(n)) || n === 11 || n === 18 ? 'an' : 'a'} ${n}%`;
 
 export function benefitLabel(b: BenefitHead): string {
   return { inpatient: 'Inpatient', outpatient: 'Outpatient', maternity: 'Maternity', dental: 'Dental', optical: 'Optical' }[b];

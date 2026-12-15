@@ -176,7 +176,11 @@ export interface Approval {
   decidedAt?: string;
   decisionNote?: string;
   payload?: Record<string, unknown>;
+  /** For a pricing request: the loading and discount management approved, which may differ from those asked for. */
+  terms?: PricingTerms;
 }
+
+export interface PricingTerms { loadingPct: number; discountPct: number }
 
 export type ClaimStatus = 'received' | 'in_review' | 'investigation' | 'approved' | 'partial' | 'declined' | 'paid';
 

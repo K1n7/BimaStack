@@ -1,38 +1,73 @@
 import { useState } from 'react';
 import { Button, Callout, Dialog, Drawer, TextArea, TextField } from '../ui';
-import { useSession } from '../app/ledger';
-import { adjustEndorsementPricing, adjustQuotePricing, decideApproval, discountAuthority } from '../domain/commands';
+import { useLedger, useNow, useSession } from '../app/ledger';
+import { adjustEndorsementPricing, adjustQuotePricing, decideApproval, discountAuthority, premiumAtTerms, requestedTerms } from '../domain/commands';
 import { can } from '../domain/permissions';
-import { RULES, rateCensus } from '../domain/rating';
+import { RULES, aPct, rateCensus } from '../domain/rating';
 import type { Approval, Endorsement, Quote } from '../domain/types';
 import { kes } from '../lib/format';
 
 /**
  * Approve and Reject for one request, wherever a manager meets it: the approvals page, the quote, the pricing
- * tab, the renewal. Nobody decides a request they raised.
+ * tab, the renewal. Nobody decides a request they raised. On a loading or discount request the manager can
+ * approve different terms, such as another loading, and sees the price at those terms before confirming.
  */
 export function ApprovalActions({ approval, size = 'sm' }: { approval: Approval; size?: 'sm' | 'md' }) {
   const { actor, run } = useSession();
+  const s = useLedger();
+  const now = useNow();
   const [decide, setDecide] = useState<null | boolean>(null);
   const [note, setNote] = useState('');
+  const asked = requestedTerms(s, approval);
+  const [loading, setLoading] = useState('');
+  const [discount, setDiscount] = useState('');
   if (approval.status !== 'pending' || !can(actor.role, 'approval.decide')) return null;
   const own = approval.requestedBy === actor.name;
+  const open = (approve: boolean) => {
+    setDecide(approve); setNote('');
+    setLoading(String(asked?.loadingPct ?? 0)); setDiscount(String(asked?.discountPct ?? 0));
+  };
+  const terms = asked ? { loadingPct: Number(loading), discountPct: Number(discount) } : undefined;
+  const valid = !terms || (loading.trim() !== '' && discount.trim() !== '' && Number.isFinite(terms.loadingPct) && Number.isFinite(terms.discountPct)
+    && terms.loadingPct >= 0 && terms.loadingPct <= RULES.maxLoadingPct && terms.discountPct >= 0 && terms.discountPct <= RULES.maxDiscountPct);
+  const changed = !!decide && !!asked && !!terms && (terms.loadingPct !== asked.loadingPct || terms.discountPct !== asked.discountPct);
+  const why = (approval.payload as { reason?: string } | undefined)?.reason;
+  const before = asked ? premiumAtTerms(s, approval, asked, now) : null;
+  const after = terms && valid ? premiumAtTerms(s, approval, terms, now) : null;
+  const what = approval.kind === 'renewal_discount' ? 'Renewal premium' : approval.subjectType === 'endorsement' ? 'Debit note' : 'Annual premium';
   const confirm = () => {
     if (decide === null) return;
-    if (run((st, a, t) => decideApproval(st, a, approval.id, decide, note, t), decide ? 'Approved' : 'Rejected')) { setDecide(null); setNote(''); }
+    if (run((st, a, t) => decideApproval(st, a, approval.id, decide, note, t, decide && changed ? terms : undefined), decide ? (changed ? 'Approved with changes' : 'Approved') : 'Rejected')) { setDecide(null); setNote(''); }
   };
   return (
     <>
       <div className="row">
-        <Button size={size} variant="ghost" disabled={own} onClick={() => setDecide(false)}>Reject</Button>
-        <Button size={size} icon="check" disabled={own} onClick={() => setDecide(true)}>Approve</Button>
+        <Button size={size} variant="ghost" disabled={own} onClick={() => open(false)}>Reject</Button>
+        <Button size={size} icon="check" disabled={own} onClick={() => open(true)}>Approve</Button>
       </div>
       {own ? <p className="hint">You raised this request, so another manager has to decide it.</p> : null}
       <Dialog open={decide !== null} onClose={() => setDecide(null)} tone={decide ? 'default' : 'danger'}
-        title={decide ? 'Approve this request?' : 'Reject this request?'}
+        title={decide ? (asked ? 'Approve these terms?' : 'Approve this request?') : 'Reject this request?'}
         description={decide ? approval.summary : `${approval.summary} If you reject a discount, the price falls back to the ${RULES.underwriterDiscountMandatePct}% mandate.`}
-        footer={<><Button variant="ghost" onClick={() => setDecide(null)}>Cancel</Button><Button variant={decide ? 'primary' : 'danger'} disabled={!decide && !note.trim()} onClick={confirm}>{decide ? 'Approve' : 'Reject'}</Button></>}>
-        <TextArea label={decide ? 'Note' : 'Reason for rejecting'} optional={!!decide} rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
+        footer={<><Button variant="ghost" onClick={() => setDecide(null)}>Cancel</Button><Button variant={decide ? 'primary' : 'danger'} disabled={decide ? !valid || (changed && !note.trim()) : !note.trim()} onClick={confirm}>{decide ? (changed ? 'Approve with changes' : 'Approve') : 'Reject'}</Button></>}>
+        <div className="stack" style={{ gap: 'var(--space-4)' }}>
+          {decide && asked ? <>
+            <p className="hint" style={{ margin: 0 }}>{approval.requestedBy} asked for {aPct(asked.loadingPct)} loading and {aPct(asked.discountPct)} discount{why ? `: “${why}”` : '.'} You can approve other terms, such as a different loading.</p>
+            <div className="filter-pop__pair">
+              <TextField label="Loading" type="number" min={0} max={RULES.maxLoadingPct} suffix="%" value={loading} onChange={(e) => setLoading(e.target.value)} hint={`Asked ${asked.loadingPct}%. Up to ${RULES.maxLoadingPct}%.`} />
+              <TextField label="Discount" type="number" min={0} max={RULES.maxDiscountPct} suffix="%" value={discount} onChange={(e) => setDiscount(e.target.value)} hint={`Asked ${asked.discountPct}%. Up to ${RULES.maxDiscountPct}%.`} />
+            </div>
+            {before !== null ? (
+              <table className="simple-table"><tbody>
+                <tr><td>{what} as asked</td><td className="r num">{kes(before)}</td></tr>
+                <tr><th>{what} at these terms</th><th className="r num">{after !== null ? kes(after) : '—'}</th></tr>
+              </tbody></table>
+            ) : null}
+            {changed ? <button type="button" className="link-button" style={{ alignSelf: 'flex-start' }} onClick={() => { setLoading(String(asked.loadingPct)); setDiscount(String(asked.discountPct)); }}>Back to the terms asked for</button> : null}
+          </> : null}
+          <TextArea label={!decide ? 'Reason for rejecting' : changed ? 'Why you changed the terms' : 'Note'} optional={!!decide && !changed} rows={3} value={note} onChange={(e) => setNote(e.target.value)}
+            hint={changed ? 'The underwriter sees this with the approved terms.' : undefined} />
+        </div>
       </Dialog>
     </>
   );

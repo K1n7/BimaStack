@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { LedgerStore } from '../store';
 import * as cmd from '../commands';
-import { RULES, rateCensus } from '../rating';
+import { RULES, aPct, rateCensus } from '../rating';
 import { daysToExpiry } from '../analytics';
 import type { Actor } from '../types';
 
@@ -130,5 +130,83 @@ describe('renewal discounts above the mandate', () => {
     ok(s.run((st, t) => cmd.renewScheme(st, peter, scheme.id, p.rec.loadingPct, 15, '', t)));
     expect(s.state.schemes[scheme.id].discountPct).toBe(15);
     expect(s.events.find((e) => e.type === 'renewal_bound' && e.subject.id === scheme.id)!.mandate).toContain('Mercy Wafula');
+  });
+});
+
+describe('management approving with different terms', () => {
+  const pendingRequest = (s: LedgerStore, subjectId: string) => Object.values(s.state.approvals).find((x) => x.subjectId === subjectId && x.status === 'pending')!;
+
+  it('approves a quote discount with another loading, and the quote is repriced at the approved terms', () => {
+    const s = make();
+    const q = openQuote(s);
+    ok(s.run((st, t) => cmd.adjustQuotePricing(st, achieng, q.id, 0, 15, 'Competing quote at 15% off', t)));
+    const a = pendingRequest(s, q.id);
+    expect(cmd.requestedTerms(s.state, a)).toEqual({ loadingPct: 0, discountPct: 15 });
+    expect(cmd.premiumAtTerms(s.state, a, { loadingPct: 20, discountPct: 15 }, NOW)).toBe(rateCensus(q.census, q.plan, q.startDate, 15, 20).net);
+    // Changing the terms needs a note the underwriter can read.
+    expect(s.run((st, t) => cmd.decideApproval(st, mercy, a.id, true, '', t, { loadingPct: 20, discountPct: 15 })).error).toMatch(/say why/);
+    ok(s.run((st, t) => cmd.decideApproval(st, mercy, a.id, true, 'Heavy manual work: load it before discounting', t, { loadingPct: 20, discountPct: 15 })));
+    expect(s.state.quotes[q.id]).toMatchObject({ status: 'quoted', loadingPct: 20, discountPct: 15, premium: rateCensus(q.census, q.plan, q.startDate, 15, 20).net });
+    expect(s.state.approvals[a.id]).toMatchObject({ status: 'approved', terms: { loadingPct: 20, discountPct: 15 } });
+    const ev = s.events.at(-1)!;
+    expect(ev.summary).toMatch(/^Approved with changes: .* Approved at 20% loading and 15% discount, not the 0% loading and 15% discount asked for\./);
+    expect(ev.changes).toEqual([{ field: 'loading', before: '0% asked', after: '20% approved' }, { field: 'discount', before: '15% asked', after: '15% approved' }]);
+    ok(s.run((st, t) => cmd.bindQuote(st, achieng, q.id, t)));
+  });
+
+  it('keeps approved terms inside the rule book, and only on pricing requests', () => {
+    const s = make();
+    const q = openQuote(s);
+    ok(s.run((st, t) => cmd.adjustQuotePricing(st, achieng, q.id, 0, 15, 'Competing quote', t)));
+    const a = pendingRequest(s, q.id);
+    expect(s.run((st, t) => cmd.decideApproval(st, mercy, a.id, true, 'Too risky', t, { loadingPct: 61, discountPct: 15 })).error).toMatch(/Loading must be between 0 and 60%/);
+    expect(s.run((st, t) => cmd.decideApproval(st, mercy, a.id, true, 'Go further', t, { loadingPct: 0, discountPct: 26 })).error).toMatch(/Discount must be between 0 and 25%/);
+    const refund = Object.values(s.state.approvals).find((x) => x.kind === 'refund' && x.status === 'pending');
+    if (refund) expect(s.run((st, t) => cmd.decideApproval(st, mercy, refund.id, true, 'x', t, { loadingPct: 5, discountPct: 0 })).error).toMatch(/Only a loading or discount request/);
+  });
+
+  it('says "a" or "an" before a percentage the way it is spoken', () => {
+    expect([8, 10, 11, 15, 18, 25, 80].map(aPct)).toEqual(['an 8%', 'a 10%', 'an 11%', 'a 15%', 'an 18%', 'a 25%', 'an 80%']);
+  });
+
+  it('takes the quote\'s own terms as the request for older requests that carry none', () => {
+    const s = make();
+    const a = s.state.approvals['APR-26-0006'];
+    const q = s.state.quotes[a.subjectId];
+    expect(cmd.requestedTerms(s.state, a)).toEqual({ loadingPct: q.loadingPct, discountPct: q.discountPct });
+    ok(s.run((st, t) => cmd.decideApproval(st, mercy, a.id, true, 'Agree the discount if we load for the bakery ovens', t, { loadingPct: 10, discountPct: 12 })));
+    expect(s.state.quotes[q.id]).toMatchObject({ status: 'quoted', loadingPct: 10, discountPct: 12 });
+    // The decided request keeps what was asked, so the quote can say what changed.
+    expect(s.state.approvals[a.id]).toMatchObject({ payload: { loadingPct: q.loadingPct, discountPct: q.discountPct }, terms: { loadingPct: 10, discountPct: 12 } });
+  });
+
+  it('reprices an endorsement at the terms management approved', () => {
+    const s = make();
+    const e = Object.values(s.state.endorsements).find((x) => x.premiumDelta > 0 && !['reversed', 'cancelled'].includes(x.status)
+      && Object.values(s.state.notes).some((n) => n.sourceId === x.id && n.kind === 'debit' && n.paid === 0))!;
+    const base = e.premiumDelta;
+    ok(s.run((st, t) => cmd.adjustEndorsementPricing(st, achieng, e.id, 0, 20, 'Long-standing client', t)));
+    const a = pendingRequest(s, e.id);
+    ok(s.run((st, t) => cmd.decideApproval(st, mercy, a.id, true, 'Declared condition: load it, and trim the discount', t, { loadingPct: 25, discountPct: 15 })));
+    const note = Object.values(s.state.notes).find((n) => n.sourceId === e.id && n.kind === 'debit')!;
+    expect(note.amount).toBe(Math.round(base * 1.25 * 0.85));
+    expect(s.state.endorsements[e.id].pricing).toMatchObject({ basePremium: base, loadingPct: 25, discountPct: 15 });
+    expect(s.state.endorsements[e.id].basis).toContain('terms set by Mercy Wafula');
+  });
+
+  it('holds a renewal to the loading management set, and to the discount it approved', () => {
+    const s = make();
+    const scheme = Object.values(s.state.schemes).find((x) => x.status === 'live' && !x.renewedTo && daysToExpiry(x, NOW) >= 0 && daysToExpiry(x, NOW) <= 60)!;
+    const p = cmd.renewalProposal(s.state, scheme.id, NOW);
+    ok(s.run((st, t) => cmd.requestRenewalDiscount(st, peter, scheme.id, p.rec.loadingPct, 15, 'Retention', t)));
+    const a = pendingRequest(s, scheme.id);
+    const floor = p.rec.loadingPct + 10;
+    ok(s.run((st, t) => cmd.decideApproval(st, mercy, a.id, true, 'Claims are rising: keep them but load it', t, { loadingPct: floor, discountPct: 12 })));
+    expect(s.events.at(-1)!.summary).toContain(`renew at up to a 12% discount with at least ${aPct(floor)} loading`);
+    expect(s.run((st, t) => cmd.renewScheme(st, peter, scheme.id, floor, 15, '', t)).error).toContain('Send it to management');
+    expect(s.run((st, t) => cmd.renewScheme(st, peter, scheme.id, floor - 1, 12, 'Client pushed back', t)).error).toContain(`at least ${aPct(floor)} loading`);
+    ok(s.run((st, t) => cmd.renewScheme(st, peter, scheme.id, floor, 12, '', t)));
+    expect(s.state.schemes[scheme.id]).toMatchObject({ loadingPct: floor, discountPct: 12 });
+    expect(s.events.find((e) => e.type === 'renewal_bound' && e.subject.id === scheme.id)!.reason).toBe(`Loading set by Mercy Wafula on approval ${a.id}`);
   });
 });
