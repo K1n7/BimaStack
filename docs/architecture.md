@@ -7,12 +7,12 @@ BimaStack's web app is a single-page React app with no server. Everything runs i
 ```
 pages/ and components/   React screens. Read state, call commands. No rules here.
 app/                     Session (who is signed in), navigation, the shell, scoping for client and partner roles.
-domain/                  Plain TypeScript. Types, rating, failsafe, fraud, permissions, commands, analytics, reserving, census import, natural-language search, ledger, store.
-lib/                     Browser helpers: formatting, hooks, the spreadsheet reader (CSV and .xlsx, no libraries) and the on-device AI assistant.
+domain/                  Plain TypeScript. Types, rating, failsafe, fraud, permissions, commands, analytics, reserving, census import, natural-language search, underwriting guide and declaration reading, duplicate members, billing documents, ledger, store.
+lib/                     Browser helpers: formatting, hooks, the spreadsheet reader (CSV and .xlsx, no libraries), the PDF writer for notes and receipts (no libraries), the PDF reader for proposal forms (Mozilla's PDF.js, loaded only when a PDF is opened) and the on-device AI assistant.
 ui/                      The BimaStack design system, copied from ../design-system at build time.
 ```
 
-On-device AI (`lib/assist.ts`) uses the browser's built-in model where there is one (Chrome's Prompt API on capable desktops). It only ever sees column headings and the shape of values, never personal data; its answers are validated in `domain/` before use; and every feature that uses it works fully without it. Natural-language search (`domain/nl-search.ts`) reads most questions with rules built from the book's own names, and asks the assistant only for the rest; either way the person sees the filters and can remove any of them.
+On-device AI (`lib/assist.ts`) uses the browser's built-in model where there is one (Chrome's Prompt API on capable desktops), so nothing it reads leaves the device. For a census it sees only column headings and the shape of values. For a medical declaration it sees the text, on the device; each condition it suggests must quote the text word for word and name a condition in the underwriting guide (`domain/underwriting.ts`), or it is dropped. Its answers are validated in `domain/` before use, every suggestion is logged with what a person did with it, it decides nothing, and every feature that uses it works fully without it. Natural-language search (`domain/nl-search.ts`) reads most questions with rules built from the book's own names, and asks the assistant only for the rest; either way the person sees the filters and can remove any of them.
 
 The `domain` folder has no React imports, so it could move behind an API later without changes.
 

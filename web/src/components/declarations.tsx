@@ -11,6 +11,8 @@ import {
 } from '../domain/underwriting';
 import { RULES } from '../domain/rating';
 import { MODEL_NAME, assistantStatus, suggestFindings, type AssistantStatus } from '../lib/assist';
+import { PdfReadError, readTextFile } from '../lib/pdf-read';
+import { A4, PdfDocument, downloadPdf, wrap } from '../lib/pdf';
 
 /** What the person has typed and decided so far. Findings are re-read from the text as it changes. */
 export interface DeclarationDraft {
@@ -76,6 +78,7 @@ export function DeclarationEditor({ draft, onDraft, people = [], label = 'Medica
   const [ai, setAi] = useState<{ status: AssistantStatus; busy: boolean; progress: number | null; message: string }>({ status: 'unavailable', busy: false, progress: null, message: '' });
   useEffect(() => { let live = true; assistantStatus().then((status) => live && setAi((a) => ({ ...a, status }))); return () => { live = false; }; }, []);
   const file = useRef<HTMLInputElement>(null);
+  const [fileMsg, setFileMsg] = useState<{ tone: 'error' | 'note'; text: string } | null>(null);
   const findings = draftFindings(draft, people);
   const decided = findings.map((f) => decisionFor(draft, f));
   const loading = termsLoading(decided.filter((d): d is Decision => !!d && d.action === 'load').map((d) => ({ action: 'load' as const, loadingPct: d.loadingPct })));
@@ -106,9 +109,17 @@ export function DeclarationEditor({ draft, onDraft, people = [], label = 'Medica
         <TextArea label={label} optional rows={4} value={draft.text} onChange={(e) => onDraft({ ...draft, text: e.target.value })}
           hint={hint ?? 'Paste the declaration in the member’s words. Conditions are found as you type; you decide the terms for each.'} placeholder="For example: high blood pressure since 2019, on amlodipine. No diabetes." />
         <div className="row" style={{ gap: 'var(--space-3)', flexWrap: 'wrap' }}>
-          <input ref={file} type="file" accept=".txt,text/plain" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (f) onDraft({ ...draft, text: (await f.text()).slice(0, 20_000) }); e.target.value = ''; }} />
-          <Button size="sm" variant="ghost" icon="policy" onClick={() => file.current?.click()}>Open a text file</Button>
+          <input ref={file} type="file" accept=".pdf,.txt,application/pdf,text/plain" hidden onChange={async (e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (!f) return;
+            setFileMsg({ tone: 'note', text: `Reading ${f.name}…` });
+            try { const r = await readTextFile(f); onDraft({ ...draft, text: r.text }); setFileMsg(r.note ? { tone: 'note', text: r.note } : null); }
+            catch (err) { setFileMsg({ tone: 'error', text: err instanceof PdfReadError ? err.message : `${f.name} could not be read.` }); }
+          }} />
+          <Button size="sm" variant="ghost" icon="policy" onClick={() => file.current?.click()}>Open a PDF or text file</Button>
         </div>
+        {fileMsg ? <p className={fileMsg.tone === 'error' ? 'issue issue--error' : 'hint'} role="status">{fileMsg.text}</p> : null}
       </> : null}
 
       {findings.length ? (
@@ -157,6 +168,24 @@ export function DeclarationEditor({ draft, onDraft, people = [], label = 'Medica
       ) : null}
     </div>
   );
+}
+
+/** The synthetic sample as a PDF, so the PDF reading can be tried end to end. */
+export function downloadSampleProposal() {
+  const pdf = new PdfDocument({ title: 'Synthetic sample proposal form', subject: 'Synthetic demo data', created: new Date() });
+  const page = pdf.addPage();
+  page.rect(0, 0, A4.width, 22, { fill: [0.99, 0.95, 0.86] });
+  page.text(A4.width / 2, 14.5, 'Synthetic sample: not a real form or real people', { size: 8, font: 'bold', color: [0.54, 0.33, 0], align: 'center' });
+  let y = 64;
+  SAMPLE_PROPOSAL.split('\n').forEach((line, i) => {
+    if (!line.trim()) { y += 8; return; }
+    const heading = i === 0 || line === line.toUpperCase();
+    for (const l of wrap(heading && i === 0 ? 'PROPOSAL FOR GROUP MEDICAL INSURANCE' : line, A4.width - 96, heading ? 12 : 10.5, heading ? 'bold' : 'regular')) {
+      page.text(48, y, l, { size: heading ? 12 : 10.5, font: heading ? 'bold' : 'regular' });
+      y += heading ? 18 : 15;
+    }
+  });
+  downloadPdf(pdf.toBytes(), 'Sample proposal form (synthetic).pdf');
 }
 
 /** A synthetic proposal form, for trying the reader without a real one. Every name is invented. */

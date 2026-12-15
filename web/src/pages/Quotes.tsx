@@ -9,7 +9,8 @@ import { PLANS, RULES, aPct, checkCensus, rateCensus, benefitLabel, ageAt, ageBa
 import { createQuote, bindQuote, quoteDeclarations } from '../domain/commands';
 import { QUOTE_COUNTIES, QUOTE_INDUSTRIES, readProposal, termText, type ProposalReading } from '../domain/underwriting';
 import { censusRepeats, matchesFor } from '../domain/duplicates';
-import { DeclarationEditor, SAMPLE_PROPOSAL, draftInput, draftProblem, emptyDraft, useAiOutcome, type DeclarationDraft } from '../components/declarations';
+import { DeclarationEditor, SAMPLE_PROPOSAL, downloadSampleProposal, draftInput, draftProblem, emptyDraft, useAiOutcome, type DeclarationDraft } from '../components/declarations';
+import { PdfReadError, readTextFile } from '../lib/pdf-read';
 import type { Approval, CensusLine, PlanCode, Quote, Relation, Sex } from '../domain/types';
 import { BENEFIT_HEADS } from '../domain/types';
 import { can } from '../domain/permissions';
@@ -151,6 +152,7 @@ export function NewQuote() {
   // UW-08: an optional proposal form, read into the scheme details and the declared conditions.
   const [form, setForm] = useState('');
   const formFile = useRef<HTMLInputElement>(null);
+  const [formMsg, setFormMsg] = useState<{ tone: 'error' | 'note'; text: string } | null>(null);
   const [reading, setReading] = useState<ProposalReading | null>(null);
   const [draft, setDraft] = useState<DeclarationDraft>(emptyDraft());
   const aiOutcome = useAiOutcome();
@@ -202,15 +204,24 @@ export function NewQuote() {
       <PageHeader title="New quote" description="A census, a plan and a price. Binding comes after, from the quote." />
       <Stepper steps={steps.map((label, i) => ({ label, status: i < step ? 'complete' : i === step ? 'current' : 'upcoming' }))} />
       {step === 0 && (
-        <Panel title="Start from a proposal form" description="Optional. Paste the form’s text or open a text file: the details below are filled from it, and declared conditions come up for your decision on the price step. Read in this browser; nothing is uploaded.">
+        <Panel title="Start from a proposal form" description="Optional. Open the form as a PDF or text file, or paste its text: the details below are filled from it, and declared conditions come up for your decision on the price step. Read in this browser; nothing is uploaded.">
           <Stack gap={3}>
             <TextArea label="Proposal form text" optional rows={5} value={form} onChange={(e) => { setForm(e.target.value); setReading(null); }} placeholder="Name of company: …&#10;Nature of business: …&#10;Medical declarations: …" />
             <Row wrap>
               <Button variant="secondary" icon="policy" disabled={!form.trim()} onClick={readForm}>Read the form</Button>
-              <input ref={formFile} type="file" accept=".txt,text/plain" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (f) { setForm((await f.text()).slice(0, 20_000)); setReading(null); } e.target.value = ''; }} />
-              <Button variant="ghost" onClick={() => formFile.current?.click()}>Open a text file</Button>
-              <button type="button" className="link-button" onClick={() => { setForm(SAMPLE_PROPOSAL); setReading(null); }}>Try a synthetic sample form</button>
+              <input ref={formFile} type="file" accept=".pdf,.txt,application/pdf,text/plain" hidden onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (!f) return;
+                setFormMsg({ tone: 'note', text: `Reading ${f.name}…` });
+                try { const r = await readTextFile(f); setForm(r.text); setReading(null); setFormMsg({ tone: 'note', text: `Read ${f.name}.${r.note ? ` ${r.note}` : ''} Check the text, then read the form.` }); }
+                catch (err) { setFormMsg({ tone: 'error', text: err instanceof PdfReadError ? err.message : `${f.name} could not be read.` }); }
+              }} />
+              <Button variant="ghost" onClick={() => formFile.current?.click()}>Open a PDF or text file</Button>
+              <button type="button" className="link-button" onClick={() => { setForm(SAMPLE_PROPOSAL); setReading(null); setFormMsg(null); }}>Try a synthetic sample form</button>
+              <button type="button" className="link-button" onClick={downloadSampleProposal}>or download it as a PDF</button>
             </Row>
+            {formMsg ? <p className={formMsg.tone === 'error' ? 'issue issue--error' : 'hint'} role="status">{formMsg.text}</p> : null}
             {reading ? (
               <div className="proposal-read">
                 {[['Scheme name', reading.schemeName?.value, reading.schemeName?.source], ['Industry', reading.industry?.value, reading.industry?.source], ['County', reading.county?.value, reading.county?.source],
