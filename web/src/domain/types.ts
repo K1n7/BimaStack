@@ -125,7 +125,13 @@ export interface Endorsement {
   createdBy: string;
   createdAt: string;
   details?: Record<string, string>;
+  /** UW-07: a loading or discount applied after the endorsement was raised, on top of the scheme's own terms. */
+  pricing?: EndorsementPricing;
+  /** Set while a discount on this endorsement waits for management. */
+  approvalId?: string;
 }
+
+export interface EndorsementPricing { basePremium: number; loadingPct: number; discountPct: number; reason: string; by: string; at: string }
 
 export type ReasonCode =
   | 'wrong_intermediary' | 'wrong_plan' | 'data_entry' | 'duplicate'
@@ -155,13 +161,17 @@ export interface ImpactLine { label: string; before: string; after: string; amou
 
 export interface Approval {
   id: string;              // APR-26-0009
-  kind: 'discount' | 'refund' | 'member_request';
+  /** discount: a quote or endorsement priced beyond the requester's authority. renewal_discount: the same for a renewal. */
+  kind: 'discount' | 'renewal_discount' | 'refund' | 'member_request';
   subjectId: string;
+  /** What subjectId points at. Older requests have none and are quotes. */
+  subjectType?: 'quote' | 'endorsement' | 'scheme';
   summary: string;
   amount?: number;
   requestedBy: string;
   requestedAt: string;
-  status: 'pending' | 'approved' | 'rejected';
+  /** withdrawn: replaced by a newer request for the same record before anyone decided it. */
+  status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
   decidedBy?: string;
   decidedAt?: string;
   decisionNote?: string;

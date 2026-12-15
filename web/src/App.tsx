@@ -11,6 +11,7 @@ import { PolicyDetail } from './pages/PolicyDetail';
 import { MembersPage } from './pages/Members';
 import { EndorsementsPage } from './pages/Endorsements';
 import { RenewalsPage, RenewalWorkbench } from './pages/Renewals';
+import { PricingPage } from './pages/Pricing';
 import { ReversalsPage, RequestReversal } from './pages/Reversals';
 import { ApprovalsPage } from './pages/Approvals';
 import { PortfolioPage } from './pages/Portfolio';
@@ -62,6 +63,7 @@ export function App() {
             <Route path="members" element={g(<MembersPage />)} />
             <Route path="members/:id" element={g(<MembersPage />)} />
             <Route path="endorsements" element={g(<EndorsementsPage />)} />
+            <Route path="pricing" element={g(<PricingPage />)} />
             <Route path="renewals" element={g(<RenewalsPage />)} />
             <Route path="renewals/:id" element={g(<RenewalWorkbench />)} />
             <Route path="reversals" element={g(<ReversalsPage />)} />

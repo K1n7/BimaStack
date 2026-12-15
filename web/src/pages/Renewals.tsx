@@ -3,7 +3,8 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Button, Callout, DataTable, DescriptionList, FilterTabs, MetricTile, PageHeader, Panel, TextArea, TextField } from '../ui';
 import { useLedger, useNow, useSession } from '../app/ledger';
 import { daysToExpiry, displayStatus, schemeExperience } from '../domain/analytics';
-import { renewalProposal, renewScheme } from '../domain/commands';
+import { approvedRenewalDiscount, renewalProposal, renewScheme, requestRenewalDiscount } from '../domain/commands';
+import { ApprovalActions } from '../components/pricing';
 import { RULES } from '../domain/rating';
 import { can } from '../domain/permissions';
 import { Grid, NotFound, SchemeChip, TwoCol } from '../components/common';
@@ -58,7 +59,14 @@ export function RenewalWorkbench() {
   const [loading, setLoading] = useState<number | null>(null);
   const [discount, setDiscount] = useState(scheme?.discountPct ?? 0);
   const [why, setWhy] = useState('');
+  const [discWhy, setDiscWhy] = useState('');
   if (!scheme || !p) return <NotFound what="scheme" />;
+  const mandate = RULES.underwriterDiscountMandatePct;
+  const approved = discount > mandate ? approvedRenewalDiscount(s, id, discount) : undefined;
+  const requests = Object.values(s.approvals).filter((a) => a.kind === 'renewal_discount' && a.subjectId === id).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+  const pendingReq = requests.find((a) => a.status === 'pending');
+  const lastDecided = requests.find((a) => a.status === 'approved' || a.status === 'rejected');
+  const needsApproval = discount > mandate && !approved;
   const L = loading ?? p.rec.loadingPct;
   const newPremium = Math.round(p.base * (1 + L / 100) * (1 - discount / 100));
   const changed = L !== p.rec.loadingPct;
@@ -69,6 +77,19 @@ export function RenewalWorkbench() {
         description={`Current year ${date(scheme.startDate)} to ${date(scheme.endDate)}. The renewal starts ${date(p.nextStart)}.`} />
       {done ? <Callout tone="tip" title="Renewed">This scheme has been renewed. The renewal sits in a 12-hour failsafe window from when it was bound.</Callout> : null}
       {displayStatus(scheme, now) !== 'renewal' && !done ? <Callout tone="info">This scheme is not yet inside its 60-day renewal window. You can still prepare terms.</Callout> : null}
+      {pendingReq && !done ? (
+        <Callout tone="warning" title="Discount waiting for management">
+          <div className="stack" style={{ gap: 'var(--space-2)' }}>
+            <span>{pendingReq.summary} Raised by {pendingReq.requestedBy}{(pendingReq.payload as { reason?: string } | undefined)?.reason ? `: ${(pendingReq.payload as { reason: string }).reason}` : ''}.</span>
+            <ApprovalActions approval={pendingReq} />
+          </div>
+        </Callout>
+      ) : null}
+      {!pendingReq && lastDecided && !done ? (
+        <Callout tone={lastDecided.status === 'approved' ? 'tip' : 'info'} title={`Renewal discount ${lastDecided.status} by ${lastDecided.decidedBy}`}>
+          {lastDecided.status === 'approved' ? `You can renew at up to ${(lastDecided.payload as { discountPct: number }).discountPct}% discount.` : `Renew within the ${mandate}% mandate.`}{lastDecided.decisionNote ? ` “${lastDecided.decisionNote}”` : ''}
+        </Callout>
+      ) : null}
       <TwoCol
         main={<>
           <Panel title="Experience this year">
@@ -89,7 +110,8 @@ export function RenewalWorkbench() {
         rail={<Panel title="Renewal terms">
           <div className="stack" style={{ gap: 'var(--space-4)' }}>
             <TextField label="Loading" type="number" width="short" suffix="%" value={L} max={RULES.maxLoadingPct} onChange={(e) => setLoading(Number(e.target.value) || 0)} hint={`Suggested ${p.rec.loadingPct}%. Capped at ${RULES.maxLoadingPct}%.`} />
-            <TextField label="Discount" type="number" width="short" suffix="%" value={discount} onChange={(e) => setDiscount(Number(e.target.value) || 0)} hint={`Up to ${RULES.underwriterDiscountMandatePct}% on your authority.`} />
+            <TextField label="Discount" type="number" width="short" suffix="%" value={discount} onChange={(e) => setDiscount(Number(e.target.value) || 0)} hint={`Up to ${mandate}% on your authority; up to ${RULES.maxDiscountPct}% with management approval.`} />
+            {needsApproval && can(persona.role, 'renew') && !done ? <TextArea label="Why this discount" rows={3} value={discWhy} onChange={(e) => setDiscWhy(e.target.value)} hint="Management sees this with the request." /> : null}
             {changed ? <TextArea label="Why you changed the loading" rows={3} value={why} onChange={(e) => setWhy(e.target.value)} hint="Recorded on the audit log with the suggestion." /> : null}
             <table className="simple-table"><tbody>
               <tr><td>{p.lives} lives at book rates</td><td className="r num">{kes(p.base)}</td></tr>
@@ -98,7 +120,13 @@ export function RenewalWorkbench() {
               <tr><th>Renewal premium</th><th className="r num">{kes(newPremium)}</th></tr>
               <tr><td>This year</td><td className="r num muted">{kes(p.exp.billed)}</td></tr>
             </tbody></table>
-            {can(persona.role, 'renew') && !done ? <Button icon="refresh" block disabled={changed && !why.trim()} onClick={() => { if (run((st, a, t) => renewScheme(st, a, id, L, discount, why, t), 'Renewal bound')) nav(`/policies/${id}`); }}>Bind renewal</Button> : null}
+            {can(persona.role, 'renew') && !done && needsApproval ? (
+              <Button icon="arrow-up-right" block disabled={!discWhy.trim() || pendingReq?.payload !== undefined && (pendingReq.payload as { discountPct: number }).discountPct === discount}
+                onClick={() => { if (run((st, a, t) => requestRenewalDiscount(st, a, id, L, discount, discWhy, t), 'Sent to management')) setDiscWhy(''); }}>
+                Send discount for approval
+              </Button>
+            ) : null}
+            {can(persona.role, 'renew') && !done && !needsApproval ? <Button icon="refresh" block disabled={changed && !why.trim()} onClick={() => { if (run((st, a, t) => renewScheme(st, a, id, L, discount, why, t), 'Renewal bound')) nav(`/policies/${id}`); }}>Bind renewal</Button> : null}
           </div>
         </Panel>}
       />

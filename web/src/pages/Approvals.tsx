@@ -7,8 +7,11 @@ import { reversalAbuse } from '../domain/fraud';
 import { WINDOW_LABEL } from '../domain/failsafe';
 import type { FailsafeKind, ReversalRequest } from '../domain/types';
 import { ImpactTable, ReversalBadge } from './Reversals';
+import { pricingSubject } from './Pricing';
 import { ago, dateTime, kes, left } from '../lib/format';
 import { useParam } from '../lib/hooks';
+
+const KIND_LABEL: Record<string, string> = { discount: 'Discount', renewal_discount: 'Renewal discount', refund: 'Refund' };
 
 export function ApprovalsPage() {
   const s = useLedger();
@@ -57,13 +60,11 @@ export function ApprovalsPage() {
               );
             })}
             {apps.length ? (
-              <Panel title="Discounts and refunds" flush>
+              <Panel title="Discounts and refunds" flush description="Discounts above the underwriter mandate on quotes, endorsements and renewals, and refunds above the threshold. You can also decide discounts from the quote, the renewal or the Pricing tab.">
                 <DataTable rows={apps}
                   columns={[
-                    { key: 'k', header: 'Kind', render: (a) => <Badge tone={a.kind === 'discount' ? 'info' : 'warning'}>{a.kind === 'discount' ? 'Discount' : 'Refund'}</Badge> },
-                    { key: 's', header: 'Request', render: (a) => <div className="cell-title"><strong>{a.summary}</strong><span>{a.kind === 'discount' ? <Link to={`/quotes/${a.subjectId}`}>Open quote {a.subjectId}</Link> : `Endorsement ${a.subjectId}`}</span></div> },
-                    { key: 'a', header: 'Amount', align: 'right', render: (a) => <span className="num">{kes(a.amount ?? 0)}</span> },
-                    { key: 'b', header: 'Raised', render: (a) => `${a.requestedBy} · ${ago(a.requestedAt, now)}`, muted: true },
+                    { key: 's', header: 'Request', render: (a) => { const sub = a.kind === 'refund' ? { label: `Endorsement ${a.subjectId}`, to: `/policies/${s.endorsements[a.subjectId]?.schemeId ?? ''}` } : pricingSubject(a, s); const why = (a.payload as { reason?: string } | undefined)?.reason; return <div className="cell-title"><strong>{a.summary}</strong><span>{KIND_LABEL[a.kind] ?? a.kind} · <Link to={sub.to}>Open {sub.label.charAt(0).toLowerCase() + sub.label.slice(1)}</Link> · {a.requestedBy}, {ago(a.requestedAt, now)}{why ? ` · “${why}”` : ''}</span></div>; } },
+                    { key: 'a', header: 'Amount', align: 'right', render: (a) => a.amount ? <span className="num">{kes(a.amount)}</span> : <span className="muted">At renewal</span> },
                     { key: 'x', header: '', align: 'right', render: (a) => <div className="row"><Button size="sm" variant="ghost" disabled={a.requestedBy === actor.name} onClick={() => setDecide({ kind: 'approval', id: a.id, approve: false })}>Reject</Button><Button size="sm" disabled={a.requestedBy === actor.name} onClick={() => setDecide({ kind: 'approval', id: a.id, approve: true })}>Approve</Button></div> },
                   ]} />
               </Panel>
@@ -85,7 +86,7 @@ export function ApprovalsPage() {
               { key: 'w', header: 'Request', render: (d) => <div className="cell-title"><strong>{d.what}</strong><span className="mono">{d.id}</span></div> },
               { key: 'b', header: 'Raised by', render: (d) => d.by, muted: true },
               { key: 'd', header: 'Decided', render: (d) => `${d.who} · ${dateTime(d.at)}`, muted: true },
-              { key: 's', header: 'Outcome', render: (d) => d.id.startsWith('REV') ? <ReversalBadge r={{ status: d.status } as ReversalRequest} /> : <Badge tone={d.status === 'approved' ? 'success' : 'neutral'}>{d.status === 'approved' ? 'Approved' : 'Rejected'}</Badge> },
+              { key: 's', header: 'Outcome', render: (d) => d.id.startsWith('REV') ? <ReversalBadge r={{ status: d.status } as ReversalRequest} /> : <Badge tone={d.status === 'approved' ? 'success' : 'neutral'}>{d.status === 'approved' ? 'Approved' : d.status === 'withdrawn' ? 'Withdrawn' : 'Rejected'}</Badge> },
               { key: 'n', header: 'Note', render: (d) => d.note ?? '', muted: true, truncate: true },
             ]} />
         </Panel>

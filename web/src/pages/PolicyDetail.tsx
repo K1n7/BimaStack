@@ -10,6 +10,7 @@ import { WINDOW_LABEL } from '../domain/failsafe';
 import { BENEFIT_HEADS, type Endorsement, type Member } from '../domain/types';
 import { ClaimBadge, Grid, IdLink, Money, NotFound, RecordChip, Row, SchemeChip, TwoCol, endorsementLabel, relationLabel } from '../components/common';
 import { MemberCover } from '../components/member';
+import { DownloadAll, DownloadDoc } from '../components/documents';
 import { AddMemberDrawer, DeleteMemberDialog, FailsafeDialog, MoveCategoryDialog } from '../components/actions';
 import { date, dateTime, kes, left, pct, todayIso } from '../lib/format';
 import { matches, useParam } from '../lib/hooks';
@@ -44,6 +45,7 @@ export function PolicyDetail() {
   const endorsements = Object.values(s.endorsements).filter((e) => e.schemeId === id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const claims = Object.values(s.claims).filter((c) => c.schemeId === id).sort((a, b) => b.serviceDate.localeCompare(a.serviceDate));
   const notes = Object.values(s.notes).filter((n) => n.schemeId === id).sort((a, b) => b.date.localeCompare(a.date));
+  const receipts = Object.values(s.receipts).filter((r) => r.allocations.some((a) => s.notes[a.noteId]?.schemeId === id)).sort((a, b) => b.date.localeCompare(a.date));
   const events = store.log.filter((e) => e.schemeId === id || e.subject.id === id).slice().reverse();
   const pendingRev = Object.values(s.reversals).find((r) => r.schemeId === id && r.status === 'pending');
   const gate = canActInFailsafe(s, actor, { type: 'scheme', id }, now);
@@ -172,7 +174,8 @@ export function PolicyDetail() {
       )}
 
       {tab === 'billing' && (
-        <Panel flush title="Debit and credit notes">
+        <>
+        <Panel flush title="Debit and credit notes" actions={notes.length > 1 ? <DownloadAll refs={notes.map((n) => ({ kind: 'note', id: n.id }))} filename={`${scheme.id} notes.pdf`} noun="notes" /> : undefined}>
           <DataTable rows={notes} empty="No notes."
             columns={[
               { key: 'id', header: 'Note', mono: true, render: (n) => n.id },
@@ -181,8 +184,20 @@ export function PolicyDetail() {
               { key: 'd', header: 'Date', render: (n) => date(n.date), muted: true },
               { key: 'a', header: 'Amount', align: 'right', render: (n) => <span className="num">{kes(n.amount)}</span> },
               { key: 'p', header: 'Paid', align: 'right', render: (n) => n.kind === 'debit' ? <span className="num">{kes(n.paid)}</span> : '—' },
+              { key: 'x', header: '', align: 'right', render: (n) => <DownloadDoc kind="note" id={n.id} /> },
             ]} />
         </Panel>
+        <Panel flush title="Receipts" description="Payments allocated to this scheme's debit notes.">
+          <DataTable rows={receipts} empty="No payments allocated yet."
+            columns={[
+              { key: 'id', header: 'Receipt', mono: true, render: (r) => r.id },
+              { key: 'n', header: 'Reference', render: (r) => r.narration, mono: true, muted: true, truncate: true },
+              { key: 'd', header: 'Date', render: (r) => date(r.date), muted: true },
+              { key: 'a', header: 'Applied here', align: 'right', render: (r) => <span className="num">{kes(r.allocations.filter((a) => s.notes[a.noteId]?.schemeId === id).reduce((t, a) => t + a.amount, 0))}</span> },
+              { key: 'x', header: '', align: 'right', render: (r) => <DownloadDoc kind="receipt" id={r.id} /> },
+            ]} />
+        </Panel>
+        </>
       )}
 
       {tab === 'audit' && (

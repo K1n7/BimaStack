@@ -12,6 +12,7 @@ import { BENEFIT_HEADS } from '../domain/types';
 import { can } from '../domain/permissions';
 import { IdLink, NotFound, Row, Stack, TwoCol } from '../components/common';
 import { CensusImport } from '../components/census-import';
+import { ApprovalActions, PricingDrawer } from '../components/pricing';
 import { date, dateTime, kes, todayIso } from '../lib/format';
 import { matches, useParam, usePager } from '../lib/hooks';
 
@@ -237,6 +238,7 @@ export function QuoteDetail() {
   const s = useLedger();
   const nav = useNavigate();
   const { persona, run } = useSession();
+  const [pricing, setPricing] = useState(false);
   const q = s.quotes[id];
   if (!q) return <NotFound what="quote" />;
   if (persona.role === 'intermediary' && q.intermediaryId !== persona.scope) return <NotFound what="quote" />;
@@ -246,14 +248,23 @@ export function QuoteDetail() {
   const canBind = can(persona.role, 'quote.bind') && q.status === 'quoted';
   return (
     <div className="page">
+      <PricingDrawer target={pricing ? { kind: 'quote', quote: q } : null} open={pricing} onClose={() => setPricing(false)} />
       <PageHeader title={q.schemeName} meta={<><span className="mono">{q.id}</span> · <QuoteBadge q={q} /></>}
         description={`${q.segment} · ${q.industry}, ${q.county} · raised by ${q.createdBy} on ${dateTime(q.createdAt)}`}
         actions={<>
           {q.schemeId ? <Button variant="secondary" iconRight="arrow-right" onClick={() => nav(`/policies/${q.schemeId}`)}>Open policy</Button> : null}
+          {can(persona.role, 'pricing.adjust') && ['quoted', 'pending'].includes(q.status) ? <Button variant="secondary" icon="sliders" onClick={() => setPricing(true)}>Adjust pricing</Button> : null}
           {canBind ? <Button icon="check" onClick={() => { if (run((st, a, now) => bindQuote(st, a, q.id, now), 'Scheme bound')) nav(`/policies/${store.state.quotes[q.id]?.schemeId ?? ''}`); }}>Bind cover</Button> : null}
         </>} />
-      {q.status === 'pending' && approval ? <Callout tone="warning" title="Waiting for management">{approval.summary} Raised {dateTime(approval.requestedAt)}.</Callout> : null}
-      {approval && approval.status !== 'pending' ? <Callout tone={approval.status === 'approved' ? 'tip' : 'info'} title={`Discount ${approval.status} by ${approval.decidedBy}`}>{approval.decisionNote || ''}{approval.status === 'rejected' ? ` The quote was repriced at a ${q.discountPct}% discount.` : ''}</Callout> : null}
+      {q.status === 'pending' && approval ? (
+        <Callout tone="warning" title="Waiting for management">
+          <div className="stack" style={{ gap: 'var(--space-2)' }}>
+            <span>{approval.summary} Raised by {approval.requestedBy} {dateTime(approval.requestedAt)}{(approval.payload as { reason?: string } | undefined)?.reason ? `: ${(approval.payload as { reason: string }).reason}` : ''}.</span>
+            <ApprovalActions approval={approval} />
+          </div>
+        </Callout>
+      ) : null}
+      {approval && (approval.status === 'approved' || approval.status === 'rejected') ? <Callout tone={approval.status === 'approved' ? 'tip' : 'info'} title={`Discount ${approval.status} by ${approval.decidedBy}`}>{approval.decisionNote || ''}{approval.status === 'rejected' ? ` The quote was repriced at a ${q.discountPct}% discount.` : ''}</Callout> : null}
       {canBind ? <Callout tone="info" title="Binding starts a 12-hour failsafe window">Cover is live straight away. Until the window ends, you can correct or reverse the scheme without approval, as long as no claims or payments are attached.</Callout> : null}
       <TwoCol
         main={<>

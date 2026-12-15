@@ -34,13 +34,13 @@ export type Action =
   | 'quote.create' | 'quote.bind' | 'endorse' | 'renew' | 'failsafe.correct' | 'reversal.request'
   | 'reversal.decide' | 'approval.decide' | 'config.request' | 'config.approve'
   | 'claim.decide' | 'claim.decide.high' | 'claim.submit' | 'receipt.allocate' | 'member.request'
-  | 'audit.read' | 'portfolio.read' | 'eligibility.check';
+  | 'audit.read' | 'portfolio.read' | 'eligibility.check' | 'pricing.adjust';
 
 const MATRIX: Record<RoleId, Action[]> = {
-  underwriter: ['quote.create', 'quote.bind', 'endorse', 'renew', 'failsafe.correct', 'reversal.request', 'portfolio.read', 'eligibility.check'],
+  underwriter: ['quote.create', 'quote.bind', 'endorse', 'renew', 'failsafe.correct', 'reversal.request', 'portfolio.read', 'eligibility.check', 'pricing.adjust'],
   claims: ['claim.decide', 'eligibility.check'],
   finance: ['receipt.allocate', 'reversal.request'],
-  management: ['reversal.decide', 'approval.decide', 'config.request', 'config.approve', 'claim.decide.high', 'portfolio.read', 'audit.read', 'failsafe.correct'],
+  management: ['reversal.decide', 'approval.decide', 'config.request', 'config.approve', 'claim.decide.high', 'portfolio.read', 'audit.read', 'failsafe.correct', 'pricing.adjust'],
   auditor: ['audit.read', 'portfolio.read'],
   hr: ['member.request'],
   customer: [],

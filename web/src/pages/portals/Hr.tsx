@@ -8,6 +8,8 @@ import { requestMemberAddition } from '../../domain/commands';
 import { PLANS } from '../../domain/rating';
 import type { Relation, Sex } from '../../domain/types';
 import { Grid, RecordChip, SchemeChip, TwoCol, relationLabel } from '../../components/common';
+import { DownloadDoc } from '../../components/documents';
+import { receiptsForScheme } from '../../domain/documents';
 import { date, dateTime, kes, todayIso } from '../../lib/format';
 import { matches, usePager } from '../../lib/hooks';
 
@@ -112,20 +114,29 @@ export function HrInvoices() {
   const { s, scheme } = useScheme();
   const notes = Object.values(s.notes).filter((n) => n.schemeId === scheme.id).sort((a, b) => b.date.localeCompare(a.date));
   const owed = notes.filter((n) => n.kind === 'debit').reduce((a, n) => a + n.amount - n.paid, 0);
+  const receipts = receiptsForScheme(s, scheme.id);
   return (
     <div className="page">
-      <PageHeader title="Invoices" description="Debit notes are invoices; credit notes are refunds." />
+      <PageHeader title="Invoices" description="Debit notes are invoices; credit notes are refunds. Download any of them, or a receipt for a payment, as a PDF." />
       <TwoCol
-        main={<Panel flush>
+        main={<><Panel flush>
           <DataTable rows={notes}
             columns={[
-              { key: 'id', header: 'Number', mono: true, render: (n) => n.id },
-              { key: 'r', header: 'For', render: (n) => n.reason },
-              { key: 'd', header: 'Date', render: (n) => date(n.date), muted: true },
+              { key: 'id', header: 'Invoice', render: (n) => <div className="cell-title"><strong className="mono">{n.id}</strong><span>{n.reason}</span><span>{date(n.date)}{n.kind === 'debit' && n.paid < n.amount ? ` · due ${date(n.dueDate)}` : ''}</span></div> },
               { key: 'a', header: 'Amount', align: 'right', render: (n) => <span className="num">{n.kind === 'credit' ? '−' : ''}{kes(n.amount)}</span> },
-              { key: 's', header: 'Status', render: (n) => n.kind === 'credit' ? <Badge tone="info">Credit</Badge> : n.paid >= n.amount ? <Badge tone="success">Paid</Badge> : <Badge tone="warning">Due {date(n.dueDate)}</Badge> },
+              { key: 's', header: 'Status', render: (n) => n.kind === 'credit' ? <Badge tone="info">Credit</Badge> : n.paid >= n.amount ? <Badge tone="success">Paid</Badge> : <Badge tone="warning">{n.paid > 0 ? 'Part-paid' : 'Due'}</Badge> },
+              { key: 'x', header: '', align: 'right', render: (n) => <DownloadDoc kind="note" id={n.id} /> },
             ]} />
-        </Panel>}
+        </Panel>
+        <Panel flush title="Receipts" description="Payments we have received and applied to your invoices.">
+          <DataTable rows={receipts} empty="No payments applied yet."
+            columns={[
+              { key: 'id', header: 'Receipt', mono: true, render: (r) => r.id },
+              { key: 'd', header: 'Date', render: (r) => date(r.date), muted: true },
+              { key: 'a', header: 'Amount', align: 'right', render: (r) => <span className="num">{kes(r.amount)}</span> },
+              { key: 'x', header: '', align: 'right', render: (r) => <DownloadDoc kind="receipt" id={r.id} /> },
+            ]} />
+        </Panel></>}
         rail={<Panel title="How to pay">
           <DescriptionList items={[{ label: 'Balance due', value: <strong className="num">{kes(owed)}</strong> }, { label: 'M-Pesa paybill', value: '000000 (demo)', mono: true }, { label: 'Account', value: scheme.id, mono: true }]} />
           <p className="hint">Use the policy number as the account so the payment matches on its own.</p>

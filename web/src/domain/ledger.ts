@@ -39,7 +39,7 @@ export type EventType =
   | 'premium_adjusted' | 'renewal_bound' | 'reversal_requested' | 'reversal_decided'
   | 'reversal_executed' | 'reversal_expired' | 'attribution_changed' | 'failsafe_config_changed'
   | 'failsafe_config_requested' | 'claim_submitted' | 'claim_decided' | 'receipt_allocated'
-  | 'note_issued' | 'endorsement_requested' | 'eligibility_checked' | 'data_seeded';
+  | 'note_issued' | 'endorsement_requested' | 'eligibility_checked' | 'data_seeded' | 'pricing_adjusted';
 
 export interface Change { field: string; before: string; after: string }
 

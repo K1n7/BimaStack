@@ -357,7 +357,7 @@ export function seed(seedValue = 20261210, anchorMs = Date.now()): Seeded {
     const q: Quote = {
       id: next('quote', iso(at), segment === 'Micro' ? 'MIC' : 'SME'), schemeName: name, segment, industry: pick(['Trade', 'Agriculture', 'Manufacturing', 'Hospitality']),
       county: pick(['Nairobi', 'Kiambu', 'Machakos', 'Nakuru', 'Kisumu', 'Mombasa']), intermediaryId: pick(['INT-001', 'INT-002', 'INT-003', 'INT-000']),
-      plan, startDate, census, discountPct, loadingPct: 0, premium: r.net, status: i < 9 ? 'pending' : 'quoted', createdBy: i % 2 ? 'Peter Kamau' : 'Achieng Otieno', createdAt: iso(at),
+      plan, startDate, census, discountPct, loadingPct: 0, premium: r.net, status: i === 0 ? 'pending' : 'quoted', createdBy: i % 2 ? 'Peter Kamau' : 'Achieng Otieno', createdAt: iso(at),
     };
     if (i === 0) {
       const a: Approval = { id: next('approval', iso(at)), kind: 'discount', subjectId: q.id, summary: `${discountPct}% discount on ${name}, above the ${10}% underwriter mandate.`, amount: r.discount, requestedBy: q.createdBy, requestedAt: iso(at + HOUR), status: 'pending' };

@@ -14,6 +14,7 @@ export const NAV: Record<RoleId, { title?: string; items: NavLink[] }[]> = {
       L('policies', 'Policies', 'policy', '/policies'),
       L('members', 'Members', 'users', '/members'),
       L('endorsements', 'Endorsements', 'layers', '/endorsements', (c) => c.requests || undefined),
+      L('pricing', 'Pricing', 'wallet', '/pricing'),
       L('renewals', 'Renewals', 'refresh', '/renewals', (c) => c.renewals || undefined),
       L('reversals', 'Reversals', 'clock', '/reversals'),
     ] },
@@ -41,6 +42,7 @@ export const NAV: Record<RoleId, { title?: string; items: NavLink[] }[]> = {
     { items: [
       L('home', 'Home', 'home', '/home'),
       L('approvals', 'Approvals', 'check', '/approvals', (c) => (c.approvals + c.reversals) || undefined),
+      L('pricing', 'Pricing', 'wallet', '/pricing'),
       L('policies', 'Policies', 'policy', '/policies'),
       L('claims', 'Claims', 'claim', '/claims'),
     ] },

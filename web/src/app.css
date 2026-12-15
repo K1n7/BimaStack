@@ -53,6 +53,10 @@ body { background: var(--surface); }
 .cell-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cell-title strong { font-weight: 600; color: var(--ink); }
 .cell-title span { font-size: 12px; line-height: 16px; color: var(--ink-muted); }
+.clip { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell-title a { text-decoration: none; }
+.cell-title a:hover { text-decoration: underline; }
+.cell-title span a { color: var(--brand); font-weight: 500; }
 .rail-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .rail-list li { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) 0; border-top: 1px solid var(--border); }
 .rail-list li:first-child { border-top: 0; padding-top: 0; }
@@ -149,5 +153,17 @@ h3.section { font-size: 16px; line-height: 24px; font-weight: 600; margin: 0 0 v
 .nl-reading { display: flex; flex-direction: column; gap: var(--space-2); margin-bottom: var(--space-4); }
 .nl-reading__chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .nl-reading__label { font-size: 13px; color: var(--ink-muted); }
+.nl-reading__reset { font-size: 13px; margin-left: var(--space-1); }
 .nl-ai { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
+.filter-anchor { position: relative; display: inline-flex; }
+.filter-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; width: 300px; max-width: calc(100vw - 32px); box-sizing: border-box; padding: var(--space-3); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); }
+.filter-pop__body { display: flex; flex-direction: column; gap: var(--space-3); }
+.filter-pop__list { display: flex; flex-direction: column; gap: var(--space-2); max-height: 264px; overflow-y: auto; padding: 2px; }
+.filter-pop__bulk { display: flex; align-items: center; gap: var(--space-3); font-size: 12px; color: var(--ink-muted); }
+.filter-pop__bulk span { margin-right: auto; }
+.filter-pop__pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: var(--space-2); }
+.filter-pop__foot { display: flex; justify-content: flex-end; }
+.filter-pop__fields { list-style: none; margin: 0; padding: 0; display: grid; max-height: 320px; overflow-y: auto; }
+.filter-pop__fields button { width: 100%; padding: 8px 10px; border: 0; border-radius: var(--radius-md); background: transparent; font: inherit; font-size: 14px; color: var(--ink); text-align: left; cursor: pointer; }
+.filter-pop__fields button:hover, .filter-pop__fields button:focus-visible { background: var(--surface-sunken); }
 .nl-examples { margin: 0; padding-left: 1.1em; display: grid; gap: var(--space-2); }

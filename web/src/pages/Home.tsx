@@ -162,7 +162,7 @@ export function ManagementHome() {
           <Panel title="Other approvals">
             {approvals.length || s.pendingConfig ? (
               <ul className="rail-list">
-                {approvals.map((a) => <li key={a.id}><div><Link to="/approvals">{a.kind === 'discount' ? 'Discount' : 'Refund'}</Link><small>{a.summary}</small></div></li>)}
+                {approvals.map((a) => <li key={a.id}><div><Link to="/approvals">{a.kind === 'discount' ? 'Discount' : a.kind === 'renewal_discount' ? 'Renewal discount' : 'Refund'}</Link><small>{a.summary}</small></div></li>)}
                 {s.pendingConfig ? <li><div><Link to="/settings/failsafe">Failsafe windows</Link><small>Proposed by {s.pendingConfig.requestedBy}; needs a second manager.</small></div></li> : null}
               </ul>
             ) : <p className="hint">Nothing else is waiting.</p>}
