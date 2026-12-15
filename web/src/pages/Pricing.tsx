@@ -66,7 +66,7 @@ export function PricingPage() {
       ) : null}
 
       {tab === 'endorsements' ? (
-        <Panel flush description="Endorsements that add premium and whose debit note is still unpaid. Once a note is part-paid, adjust it with a separate endorsement.">
+        <Panel flush title="Endorsements" description="Endorsements that add premium and whose debit note is still unpaid. Once a note is part-paid, adjust it with a separate endorsement.">
           <DataTable rows={endorsements} rowKey={(e) => e.id} empty="No endorsements to price."
             columns={[
               { key: 'e', header: 'Endorsement', render: (e) => <div className="cell-title"><strong>{ENDORSEMENT_LABEL[e.type] ?? e.type}{e.details?.member ? `: ${e.details.member}` : ''}</strong><span><Link to={`/policies/${e.schemeId}?tab=endorsements`}>{s.schemes[e.schemeId]?.name}</Link> · <span className="mono">{e.id}</span></span></div> },

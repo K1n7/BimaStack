@@ -6,6 +6,7 @@ import { NAV, homeFor, type Counts } from './nav';
 import { store, useLedger, useNow, useSession } from './ledger';
 import { initials } from '../lib/format';
 import { displayStatus } from '../domain/analytics';
+import { findDuplicates } from '../domain/duplicates';
 import { customerPersona } from './scope';
 
 export function Shell() {
@@ -31,6 +32,8 @@ export function Shell() {
     flags: Object.values(s.claims).filter((c) => c.hits.length && ['received', 'in_review', 'investigation'].includes(c.status)).length,
     receipts: Object.values(s.receipts).filter((r) => r.status !== 'matched').length,
     requests: Object.values(s.approvals).filter((a) => a.kind === 'member_request' && a.status === 'pending').length,
+    duplicates: ['underwriter', 'claims', 'management'].includes(role) ? findDuplicates(s, new Date(now).toISOString().slice(0, 10)).length : 0,
+    reviews: Object.values(s.reviews).filter((r) => r.status === 'open').length,
   }), [s, now, role, persona.scope]);
 
   const sections = NAV[role].map((sec) => ({

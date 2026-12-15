@@ -5,7 +5,9 @@ import {
   type CensusField, type MappingProposal, type MatchSource,
 } from '../domain/census-import';
 import { parseDelimited, readSpreadsheet } from '../lib/spreadsheet';
-import { assistantStatus, suggestColumns, type AssistantStatus } from '../lib/assist';
+import { MODEL_NAME, assistantStatus, suggestColumns, type AssistantStatus } from '../lib/assist';
+import { store, useSession } from '../app/ledger';
+import { latestAiRecord, recordAiSuggestion, resolveAiSuggestion } from '../domain/commands';
 import type { CensusLine } from '../domain/types';
 import { date } from '../lib/format';
 import { Row, Stack } from './common';
@@ -31,6 +33,9 @@ export function CensusImport({ start, onAdd }: { start: string; onAdd: (lines: C
   const [error, setError] = useState('');
   const [paste, setPaste] = useState('');
   const [ai, setAi] = useState<{ status: AssistantStatus; busy: boolean; progress: number | null; message: string }>({ status: 'unavailable', busy: false, progress: null, message: '' });
+  // AI-02: the columns on-device AI placed, and its log record, so what was kept can be recorded on import.
+  const [aiPlaced, setAiPlaced] = useState<{ record?: string; fields: Record<number, CensusField> }>({ fields: {} });
+  const { run, actor } = useSession();
 
   useEffect(() => { let live = true; assistantStatus().then((status) => live && setAi((a) => ({ ...a, status }))); return () => { live = false; }; }, []);
 
@@ -55,6 +60,15 @@ export function CensusImport({ start, onAdd }: { start: string; onAdd: (lines: C
       const next = applySuggestions(proposal.mappings, suggestions);
       const placed = next.filter((m, i) => m.source === 'assistant' && proposal.mappings[i].source !== 'assistant').length;
       setProposal({ ...proposal, mappings: next });
+      const placedNow = next.filter((m, i) => m.source === 'assistant' && proposal.mappings[i].source !== 'assistant');
+      if (placedNow.length) {
+        run((st, a, t) => recordAiSuggestion(st, a, {
+          feature: 'census_mapping', model: MODEL_NAME,
+          input: `${profileColumns(source.table, proposal, start).length} column headings and the shape of their values. No names, dates or numbers.`,
+          output: `${placedNow.length} column${placedNow.length > 1 ? 's' : ''} placed: ${placedNow.map((m) => `${m.header || `column ${letter(m.index)}`} as ${FIELD_LABELS[m.field]}`).join(', ')}.`,
+        }, t), undefined, { quiet: true });
+        setAiPlaced({ record: latestAiRecord(store.state, actor.name)?.id, fields: Object.fromEntries(placedNow.map((m) => [m.index, m.field])) });
+      }
       setAi((a) => ({ ...a, busy: false, status: 'available', message: placed ? `On-device AI suggested a field for ${placed} column${placed > 1 ? 's' : ''}. Check ${placed > 1 ? 'them' : 'it'} below.` : 'On-device AI could not place these columns. Choose fields yourself.' }));
     } catch {
       setAi((a) => ({ ...a, busy: false, message: 'On-device AI is not available right now. Choose fields yourself.' }));
@@ -129,7 +143,15 @@ export function CensusImport({ start, onAdd }: { start: string; onAdd: (lines: C
         ) : null}
 
         <Row>
-          <Button variant="primary" icon="plus" disabled={!result.lines.length} onClick={() => { onAdd(result.lines); reset(); }}>
+          <Button variant="primary" icon="plus" disabled={!result.lines.length} onClick={() => {
+            if (aiPlaced.record) {
+              const idx = Object.keys(aiPlaced.fields).map(Number);
+              const kept = idx.filter((i) => proposal.mappings.find((m) => m.index === i)?.field === aiPlaced.fields[i]).length;
+              run((st, a, t) => resolveAiSuggestion(st, a, aiPlaced.record!, kept === idx.length ? 'accepted' : kept ? 'edited' : 'rejected', `${kept} of ${idx.length} kept.`, t), undefined, { quiet: true });
+              setAiPlaced({ fields: {} });
+            }
+            onAdd(result.lines); reset();
+          }}>
             Add {result.lines.length} {result.lines.length === 1 ? 'person' : 'people'} to the census
           </Button>
           <Button variant="ghost" onClick={reset}>Cancel</Button>

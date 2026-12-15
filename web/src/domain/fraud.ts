@@ -2,6 +2,7 @@
 import type { State } from './ledger';
 import type { Claim, RuleHit } from './types';
 import { PLANS, RULES, ageAt, daysBetween, fmt } from './rating';
+import { termBlocking } from './underwriting';
 
 export const RULE_CATALOGUE: { id: string; title: string; weight: number; action: string }[] = [
   { id: 'R-01', title: 'Exact duplicate', weight: 60, action: 'Hold; investigate' },
@@ -51,6 +52,11 @@ export function evaluateClaim(state: State, claim: Claim): { hits: RuleHit[]; sc
 
   if (claim.serviceDate < m.startDate || (m.endDate && claim.serviceDate > m.endDate) || claim.serviceDate > scheme.endDate)
     hits.push(hit('R-03', `Service on ${claim.serviceDate} is outside the member's cover (${m.startDate} to ${m.endDate ?? scheme.endDate}).`));
+
+  // UW-08: a condition declared on joining may be excluded, or waiting, for this member alone.
+  const term = termBlocking(m.terms, claim.icd10, claim.serviceDate);
+  if (term?.action === 'exclude') hits.push(hit('R-03', `${term.name} is excluded for this member (declared on joining: “${term.source}”).`));
+  if (term?.action === 'wait') hits.push(hit('R-04', `${term.name} is not covered for this member until ${term.until} (declared on joining: “${term.source}”).`));
 
   const plan = scheme.categories.find((c) => c.id === m.categoryId)?.plan ?? 'ESS';
   const wait = PLANS[plan].waitingDays[claim.benefit];

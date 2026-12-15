@@ -9,7 +9,7 @@ import { allowed } from '../app/nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const ROUTES = ['/home', '/search?q=ke', '/quotes', '/quotes/new', '/policies', '/members', '/endorsements', '/pricing', '/pricing?view=endorsements', '/pricing?view=waiting', '/renewals', '/reversals', '/reversals/new', '/approvals', '/portfolio', '/fraud', '/claims', '/eligibility', '/receipts', '/notes', '/commission', '/settings/failsafe', '/audit', '/audit/point-in-time', '/my-scheme', '/my-scheme/members', '/my-scheme/requests', '/my-scheme/invoices', '/my-cover', '/my-cover/claims', '/provider/submit', '/provider/claims', '/book'];
+const ROUTES = ['/home', '/search?q=ke', '/quotes', '/quotes/new', '/policies', '/members', '/members/duplicates', '/members/duplicates?view=decided', '/settings/ai', '/settings/ai?view=log', '/settings/ai?view=reviews', '/endorsements', '/pricing', '/pricing?view=endorsements', '/pricing?view=waiting', '/renewals', '/reversals', '/reversals/new', '/approvals', '/portfolio', '/fraud', '/claims', '/eligibility', '/receipts', '/notes', '/commission', '/settings/failsafe', '/audit', '/audit/point-in-time', '/my-scheme', '/my-scheme/members', '/my-scheme/requests', '/my-scheme/invoices', '/my-cover', '/my-cover/claims', '/provider/submit', '/provider/claims', '/book'];
 const LISTS = ['/policies', '/quotes', '/claims', '/renewals', '/fraud', '/book'];
 
 let root: Root | undefined;

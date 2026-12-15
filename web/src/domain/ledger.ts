@@ -1,8 +1,8 @@
 // The event ledger. Every change is an appended event; the screens read projections built from it.
 // Events are never edited or deleted. A reversal is a new, compensating event.
 import type {
-  Actor, Approval, Claim, DebitNote, Endorsement, FailsafeConfig, Intermediary,
-  Member, Provider, Quote, Receipt, ReversalRequest, Scheme,
+  Actor, AiRecord, Approval, Claim, DebitNote, DuplicateReview, Endorsement, FailsafeConfig, Intermediary,
+  Member, Provider, Quote, Receipt, ReversalRequest, ReviewRequest, Scheme,
 } from './types';
 
 export interface State {
@@ -17,6 +17,12 @@ export interface State {
   receipts: Record<string, Receipt>;
   intermediaries: Record<string, Intermediary>;
   providers: Record<string, Provider>;
+  /** AI-02: every on-device AI suggestion and what was done with it. */
+  aiRecords: Record<string, AiRecord>;
+  /** AI-03: requests for a person to review a decision. */
+  reviews: Record<string, ReviewRequest>;
+  /** DQ-01: decisions on possible duplicate members. */
+  duplicateReviews: Record<string, DuplicateReview>;
   config: FailsafeConfig;
   pendingConfig?: { windows: FailsafeConfig['windows']; requestedBy: string; requestedAt: string; reason: string };
   counters: Record<string, number>;
@@ -39,7 +45,8 @@ export type EventType =
   | 'premium_adjusted' | 'renewal_bound' | 'reversal_requested' | 'reversal_decided'
   | 'reversal_executed' | 'reversal_expired' | 'attribution_changed' | 'failsafe_config_changed'
   | 'failsafe_config_requested' | 'claim_submitted' | 'claim_decided' | 'receipt_allocated'
-  | 'note_issued' | 'endorsement_requested' | 'eligibility_checked' | 'data_seeded' | 'pricing_adjusted';
+  | 'note_issued' | 'endorsement_requested' | 'eligibility_checked' | 'data_seeded' | 'pricing_adjusted'
+  | 'ai_suggested' | 'ai_resolved' | 'review_requested' | 'review_closed' | 'duplicate_resolved';
 
 export interface Change { field: string; before: string; after: string }
 

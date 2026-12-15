@@ -9,6 +9,7 @@ import { PLANS } from '../../domain/rating';
 import type { Relation, Sex } from '../../domain/types';
 import { Grid, RecordChip, SchemeChip, TwoCol, relationLabel } from '../../components/common';
 import { DownloadDoc } from '../../components/documents';
+import { ReviewRequestButton } from '../../components/review';
 import { receiptsForScheme } from '../../domain/documents';
 import { date, dateTime, kes, todayIso } from '../../lib/format';
 import { matches, usePager } from '../../lib/hooks';
@@ -62,6 +63,7 @@ export function HrMembers() {
             { key: 'c', header: 'Category', render: (m) => scheme.categories.find((c) => c.id === m.categoryId)?.name, muted: true },
             { key: 'e', header: 'Joined', render: (m) => date(m.entryDate), muted: true },
             { key: 's', header: 'Status', render: (m) => <RecordChip rec={m} now={now} size="sm" /> },
+            { key: 'x', header: '', align: 'right', render: (m) => m.terms?.length ? <ReviewRequestButton subject={{ type: 'member', id: m.id, label: m.name }} what={`the terms on ${m.name}’s cover`} /> : null },
           ]} />
         <div className="pad"><small className="muted">{pager.from}–{pager.to} of {pager.total}</small> <Button size="sm" variant="ghost" disabled={!pager.onPrev} onClick={pager.onPrev}>Previous</Button><Button size="sm" variant="ghost" disabled={!pager.onNext} onClick={pager.onNext}>Next</Button></div>
       </Panel>

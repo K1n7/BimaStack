@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Badge, Button, Callout, DataTable, EmptyState, PageHeader, Panel } from '../ui';
-import { useLedger, useNow, useSession } from '../app/ledger';
+import { store, useLedger, useNow, useSession } from '../app/ledger';
 import { allowed } from '../app/nav';
 import { ClaimBadge, RecordChip, SchemeChip } from '../components/common';
 import { useParam, matches } from '../lib/hooks';
 import { date, kes, pct } from '../lib/format';
-import { decodeFilters, encodeFilters, parseQuestion, runSearch, validateQuery, vocabulary, type Entity, type Filter, type ParsedQuery, type SearchResult } from '../domain/nl-search';
+import { decodeFilters, describe, encodeFilters, parseQuestion, runSearch, validateQuery, vocabulary, type Entity, type Filter, type ParsedQuery, type SearchResult } from '../domain/nl-search';
+import { latestAiRecord, recordAiSuggestion, resolveAiSuggestion } from '../domain/commands';
 import { FilterBar } from '../components/search-filters';
-import { assistantStatus, suggestQuery, type AssistantStatus } from '../lib/assist';
+import { MODEL_NAME, assistantStatus, suggestQuery, type AssistantStatus } from '../lib/assist';
 import { benefitLabel } from '../domain/rating';
 
 const ENTITY_PATH: Record<Entity, string> = { schemes: '/policies', claims: '/claims', members: '/members' };
@@ -32,7 +33,7 @@ export function SearchPage() {
   const s = useLedger();
   const now = useNow();
   const nav = useNavigate();
-  const { persona } = useSession();
+  const { persona, run, actor } = useSession();
   const [q] = useParam('q');
   const t = q.trim();
   const may = (p: string) => allowed(persona.role, p);
@@ -40,6 +41,7 @@ export function SearchPage() {
   const parsed = useMemo(() => (t.length < 2 ? null : parseQuestion(t, s, now, persona.role === 'underwriter' ? persona.name : undefined, vocab)), [t, s, now, persona, vocab]);
   const [byAi, setByAi] = useState<ParsedQuery | null>(null);
   const [edited, setEdited] = useParam('f');
+  const aiRecord = useRef<string | undefined>(undefined);
   const [ai, setAi] = useState<{ status: AssistantStatus; busy: boolean; progress: number | null; message: string }>({ status: 'unavailable', busy: false, progress: null, message: '' });
   useEffect(() => { let live = true; assistantStatus().then((status) => live && setAi((a) => ({ ...a, status }))); return () => { live = false; }; }, []);
   useEffect(() => { setByAi(null); setAi((a) => ({ ...a, busy: false, progress: null, message: '' })); }, [t]);
@@ -49,7 +51,14 @@ export function SearchPage() {
   const handFilters = useMemo(() => (reading && edited ? decodeFilters(edited, reading.entity, s, vocab) : null), [reading, edited, s, vocab]);
   const question = !!reading && (!!byAi || !!handFilters || reading.filters.some((f) => f.field !== 'text'));
   const filters = handFilters ?? reading?.filters ?? [];
-  const setFilters = (next: Filter[]) => setEdited(encodeFilters(next));
+  const setFilters = (next: Filter[]) => {
+    // The first change to filters the on-device AI proposed is recorded against its suggestion.
+    if (byAi && aiRecord.current && store.state.aiRecords[aiRecord.current]?.outcome === 'shown') {
+      const id = aiRecord.current;
+      run((st, a, t2) => resolveAiSuggestion(st, a, id, 'edited', 'Filters changed by hand.', t2), undefined, { quiet: true });
+    }
+    setEdited(encodeFilters(next));
+  };
   const permitted = reading ? may(ENTITY_PATH[reading.entity]) : false;
   const result = useMemo<SearchResult | null>(() => (question && reading && permitted ? runSearch(s, { entity: reading.entity, filters }, now) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -63,7 +72,14 @@ export function SearchPage() {
         intermediaries: vocab.intermediaries.map((x) => x.name), providers: vocab.providers.map((x) => x.name), schemes: vocab.schemes.map((x) => x.name),
       }, new Date(now).toISOString().slice(0, 10), (p) => setAi((a) => ({ ...a, progress: p })));
       const v = validateQuery(raw, s, vocab);
-      if (v && v.filters.length) { setByAi(v); setEdited(''); setAi((a) => ({ ...a, busy: false, status: 'available', message: '' })); }
+      if (v && v.filters.length) {
+        setByAi(v); setEdited(''); setAi((a) => ({ ...a, busy: false, status: 'available', message: '' }));
+        run((st, a, when) => recordAiSuggestion(st, a, {
+          feature: 'search_reading', model: MODEL_NAME, input: `Search question: “${t.slice(0, 200)}”`,
+          output: `${v.entity[0].toUpperCase()}${v.entity.slice(1)} · ${v.filters.map((f) => { const d = describe(f, s, v.entity); return `${d.label}: ${d.value}`; }).join(' · ')}`, outcome: 'shown',
+        }, when), undefined, { quiet: true });
+        aiRecord.current = latestAiRecord(store.state, actor.name)?.id;
+      }
       else setAi((a) => ({ ...a, busy: false, status: 'available', message: 'On-device AI could not read this question either. Try one of the examples below.' }));
     } catch {
       setAi((a) => ({ ...a, busy: false, message: 'On-device AI is not available right now.' }));

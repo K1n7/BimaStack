@@ -167,3 +167,39 @@ h3.section { font-size: 16px; line-height: 24px; font-weight: 600; margin: 0 0 v
 .filter-pop__fields button { width: 100%; padding: 8px 10px; border: 0; border-radius: var(--radius-md); background: transparent; font: inherit; font-size: 14px; color: var(--ink); text-align: left; cursor: pointer; }
 .filter-pop__fields button:hover, .filter-pop__fields button:focus-visible { background: var(--surface-sunken); }
 .nl-examples { margin: 0; padding-left: 1.1em; display: grid; gap: var(--space-2); }
+
+/* Declared conditions (UW-08) */
+.findings { display: flex; flex-direction: column; gap: var(--space-3); }
+.finding { padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); display: flex; flex-direction: column; gap: var(--space-2); }
+.finding__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: 14px; }
+.finding__remove { margin-left: auto; font-size: 13px; }
+.finding__src { margin: 0; font-size: 13px; color: var(--ink-muted); }
+.finding__src mark { background: var(--warning-subtle); color: var(--ink); padding: 0 2px; border-radius: 3px; }
+.finding .hint { margin: 0; }
+.finding__decide { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-end; }
+.finding__decide > * { min-width: 0; }
+.proposal-read { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-sunken); }
+.proposal-read__row { display: grid; grid-template-columns: 120px minmax(0, 1fr); column-gap: var(--space-3); font-size: 14px; }
+.proposal-read__row small { grid-column: 2; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Possible duplicates (DQ-01) */
+.dupe-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--space-3); }
+.dupe-card { padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.dupe-card__head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); font-weight: 600; }
+.dupe-card__head .id-link { font-family: inherit; font-size: 15px; }
+.dupe-card dl { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 4px var(--space-3); margin: 0; font-size: 13px; }
+.dupe-card dt { color: var(--ink-muted); }
+.dupe-card dd { margin: 0; }
+.dupe-why { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-3) 0; }
+
+/* AI and reviews (AI-02, AI-03) */
+.ai-facts { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: var(--space-2) var(--space-4); margin: 0; font-size: 14px; }
+.ai-facts dt { color: var(--ink-muted); }
+.ai-facts dd { margin: 0; }
+.review-answer { margin: var(--space-2) 0 0; }
+
+.signal-list a, .callout a { color: var(--brand); }
+.cell-title.wrap { white-space: normal; min-width: 220px; }
+.cell-title.wrap span { white-space: normal; }
+.ai-out { color: var(--ink) !important; font-size: 13px !important; line-height: 18px !important; }
+.cell-title strong a { color: inherit; }

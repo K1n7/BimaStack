@@ -1,10 +1,12 @@
 // A member's cover: who they are, waiting periods, balances and claims. Shared by the member search, the policy and the portals.
-import { Badge, DescriptionList, StatusChip, UsageMeter } from '../ui';
+import { Badge, Callout, DescriptionList, StatusChip, UsageMeter } from '../ui';
 import type { State } from '../domain/ledger';
 import type { LifecycleStatus, Member } from '../domain/types';
 import { BENEFIT_HEADS } from '../domain/types';
 import { PLANS, ageAt, benefitLabel, daysBetween } from '../domain/rating';
 import { remainingBalance } from '../domain/fraud';
+import { duplicatesOf } from '../domain/duplicates';
+import { termText } from '../domain/underwriting';
 import { ClaimBadge, IdLink, relationLabel } from './common';
 import { date, kes, todayIso } from '../lib/format';
 
@@ -28,6 +30,7 @@ export function MemberCover({ s, m, now, links = true, showClaims = true }: { s:
   const fam = Object.values(s.members).filter((x) => x.principalId === m.principalId && x.id !== m.id);
   const claims = Object.values(s.claims).filter((c) => c.memberId === m.id).sort((a, b) => b.serviceDate.localeCompare(a.serviceDate));
   const w = waiting(s, m);
+  const dupes = links ? duplicatesOf(s, m.id, todayIso()) : [];
   return (
     <div className="stack" style={{ gap: 'var(--space-6)' }}>
       <DescriptionList columns={2} items={[
@@ -40,7 +43,26 @@ export function MemberCover({ s, m, now, links = true, showClaims = true }: { s:
         { label: 'Entry date', value: date(m.entryDate) },
         { label: 'Cover', value: m.endDate ? `Ends ${date(m.endDate)}` : `To ${date(scheme.endDate)}` },
       ]} />
-      {m.declaredConditions.length ? <p className="hint">Declared at entry: {m.declaredConditions.join(', ')}.</p> : null}
+      {links && dupes.length ? (
+        <Callout tone="warning" title="This may be the same person as another member" action={{ label: 'Review possible duplicates', onClick: () => { window.location.hash = '#/members/duplicates'; } }}>
+          {dupes.map((d) => `${d.member.name} (${d.member.id}) on ${s.schemes[d.member.schemeId]?.name}: ${d.reasons.join(', ').toLowerCase()}`).join('. ')}.
+        </Callout>
+      ) : null}
+      {m.terms?.length ? (
+        <section>
+          <h3 className="section">Terms for declared conditions</h3>
+          <table className="simple-table"><tbody>
+            {m.terms.map((t) => (
+              <tr key={t.code}>
+                <td><strong>{t.name}</strong><br /><small className="muted">Declared as “{t.source}”</small></td>
+                <td>{termText(t)}{t.guide ? <><br /><small className="muted">Guide said: {t.guide.toLowerCase()}</small></> : null}</td>
+                <td className="r muted"><small>{t.by}{t.aiRecordId ? ' · read with on-device AI' : ''}</small></td>
+              </tr>
+            ))}
+          </tbody></table>
+          <p className="hint">A claim for an excluded condition, or one still in its waiting period, is routed as not covered.</p>
+        </section>
+      ) : m.declaredConditions.length ? <p className="hint">Declared at entry: {m.declaredConditions.join(', ')}.</p> : null}
       <section>
         <h3 className="section">Benefit balances, this policy year</h3>
         <div className="balances">

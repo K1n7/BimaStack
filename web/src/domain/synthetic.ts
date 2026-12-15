@@ -3,7 +3,7 @@
 import type { LedgerEvent, State, CommissionEntry } from './ledger';
 import type {
   Category, Claim, DebitNote, Endorsement, Intermediary, Member, PlanCode, Provider,
-  Quote, Receipt, Relation, ReversalRequest, Approval, Scheme, Sex, BenefitHead, CensusLine,
+  Quote, Receipt, Relation, ReversalRequest, Approval, Scheme, Sex, BenefitHead, CensusLine, AiRecord, ReviewRequest,
 } from './types';
 import { annualRate, ageAt, rateCensus, fmt } from './rating';
 import { evaluateClaim } from './fraud';
@@ -100,7 +100,7 @@ export function seed(seedValue = 20261210, anchorMs = Date.now()): Seeded {
   const date = (ms: number) => iso(ms).slice(0, 10);
   const nowIso = iso(anchorMs);
   const today = date(anchorMs);
-  const counters: Record<string, number> = { quote: 180, policy: 400, member: 118_000, claim: 77_000, endorsement: 400, reversal: 20, approval: 5, debit: 1000, credit: 20, receipt: 4400, commission: 0 };
+  const counters: Record<string, number> = { quote: 180, policy: 400, member: 118_000, claim: 77_000, endorsement: 400, reversal: 20, approval: 5, debit: 1000, credit: 20, receipt: 4400, commission: 0, ai: 0, review: 0 };
   const next = (kind: keyof typeof counters, at = nowIso, segment?: string) => format(kind as never, ++counters[kind], at, segment);
 
   const schemes: Record<string, Scheme> = {};
@@ -188,6 +188,31 @@ export function seed(seedValue = 20261210, anchorMs = Date.now()): Seeded {
     if (idx === 11) {
       const ps = Object.values(members).filter((m) => m.schemeId === id && m.relation === 'principal');
       if (ps.length > 1) ps[1].phone = ps[0].phone;
+    }
+
+    // Planted for the duplicate check (DQ-01). Copies keep sex and relationship, and the premium below is worked
+    // out after them, so the book stays consistent. No random numbers are drawn, so nothing else moves.
+    const principalsOf = (sid: string) => Object.values(members).filter((m) => m.schemeId === sid && m.relation === 'principal');
+    const schemeAt = (k: number) => Object.values(schemes)[k];
+    // The same person covered on two schemes at once: a second job, or a leaver never removed.
+    if (idx === 14 && schemeAt(2)) {
+      const src = principalsOf(schemeAt(2).id)[1], dst = principalsOf(id).find((m) => m.sex === src?.sex);
+      if (src && dst) { dst.name = src.name; dst.dob = src.dob; }
+    }
+    // The same person entered twice on one scheme, with a slip in the first name.
+    if (idx === 9) {
+      const [p0, p1] = principalsOf(id);
+      if (p0 && p1) {
+        const [first, ...rest] = p0.name.split(' ');
+        const slip = first.length > 3 ? first.slice(0, 1) + first[2] + first[1] + first.slice(3) : first;
+        p1.name = [slip, ...rest].join(' '); p1.dob = p0.dob; p1.sex = p0.sex;
+      }
+    }
+    // The same person on two schemes, with day and month swapped in one date of birth.
+    if (idx === 20 && schemeAt(6)) {
+      const src = principalsOf(schemeAt(6).id).find((m) => +m.dob.slice(8) <= 12 && m.dob.slice(8) !== m.dob.slice(5, 7));
+      const dst = principalsOf(id).find((m) => m.sex === src?.sex);
+      if (src && dst) { dst.name = src.name; dst.dob = `${src.dob.slice(0, 4)}-${src.dob.slice(8)}-${src.dob.slice(5, 7)}`; }
     }
 
     const schemeMembers = Object.values(members).filter((m) => m.schemeId === id);
@@ -406,11 +431,46 @@ export function seed(seedValue = 20261210, anchorMs = Date.now()): Seeded {
     receipts[r.id] = r;
   });
 
+  // On-device AI history (AI-02), so the log shows each kind of outcome, and one open review request (AI-03).
+  const aiRecords: Record<string, AiRecord> = {};
+  const reviews: Record<string, ReviewRequest> = {};
+  const model = 'Chrome built-in model, on this device';
+  const declMember = Object.values(members).find((m) => m.declaredConditions.length && m.status === 'live');
+  ([
+    { feature: 'census_mapping', by: 'Achieng Otieno', role: 'underwriter', days: 8, input: '7 column headings and the shape of their values. No names, dates or numbers.', output: '3 columns placed: Jina as Name, Tarehe ya kuzaliwa as Date of birth, Uhusiano as Relationship.', outcome: 'accepted', detail: 'All 3 kept.' },
+    { feature: 'search_reading', by: 'Mercy Wafula', role: 'management', days: 5, input: 'Search question: “boda schemes in Kisumu that are bleeding”', output: 'Schemes · Industry: Transport · County: Kisumu · Loss ratio: above 100%', outcome: 'edited', detail: 'Loss ratio changed to above 80%.' },
+    { feature: 'declaration_reading', by: 'Peter Kamau', role: 'underwriter', days: 3, input: 'Member declaration, 184 characters. The text is not kept in this log.', output: 'Heart disease, from “had a heart attack in 2024”.', outcome: 'edited', detail: 'Guide: medical report needed. Decided after the report: 20% loading.', subject: declMember ? { type: 'member', id: declMember.id, label: declMember.name } : undefined },
+    { feature: 'declaration_reading', by: 'Achieng Otieno', role: 'underwriter', days: 1, input: 'Proposal form, 2,310 characters. The text is not kept in this log.', output: 'Cancer, from “mother had breast cancer”.', outcome: 'rejected', detail: 'Not the member’s own condition: the form named a relative.' },
+  ] as const).forEach((r) => {
+    const id = next('ai', iso(anchorMs - r.days * DAY));
+    const rec: AiRecord = { id, feature: r.feature, at: iso(anchorMs - r.days * DAY), by: r.by, role: r.role, model, input: r.input, output: r.output, outcome: r.outcome, outcomeBy: r.by, outcomeAt: iso(anchorMs - r.days * DAY + 4 * 60_000), detail: r.detail };
+    if ('subject' in r && r.subject) rec.subject = r.subject;
+    aiRecords[id] = rec;
+  });
+  const eldoret = Object.values(schemes).find((x) => x.name === 'Eldoret Bakers');
+  if (eldoret) {
+    const ms = Object.values(members).filter((m) => m.schemeId === eldoret.id);
+    const me = ms.find((m) => m.relation === 'principal' && ms.filter((d) => d.principalId === m.id).length > 2) ?? ms.find((m) => m.relation === 'principal');
+    const fam = new Set(ms.filter((m) => m.principalId === me?.id).map((m) => m.id));
+    const famClaims = Object.values(claims).filter((c) => fam.has(c.memberId)).sort((a, b) => b.serviceDate.localeCompare(a.serviceDate));
+    const claim = famClaims.find((c) => ['declined', 'partial'].includes(c.status)) ?? famClaims.find((c) => c.status !== 'received');
+    if (me) {
+      // The demo member declared asthma on joining and was loaded for it: something of their own to question.
+      me.declaredConditions = ['Asthma'];
+      me.terms = [{ code: 'AST', name: 'Asthma', icd10: ['J45', 'J46'], action: 'load', loadingPct: 5, source: 'asthma since childhood', by: 'Peter Kamau', at: iso(Date.parse(me.entryDate + 'T09:00:00Z')) }];
+      const id = next('review', iso(anchorMs - 2 * DAY));
+      reviews[id] = claim
+        ? { id, subject: { type: 'claim', id: claim.id, label: `${members[claim.memberId].name}, ${claim.serviceDate}` }, raisedBy: me.name, role: 'customer', raisedAt: iso(anchorMs - 2 * DAY), reason: 'The hospital said this visit was covered in full. Please have someone look at it again.', status: 'open' }
+        : { id, subject: { type: 'member', id: me.id, label: me.name }, raisedBy: me.name, role: 'customer', raisedAt: iso(anchorMs - 2 * DAY), reason: 'My asthma is mild and I have not been admitted in years. Please check whether the loading is right.', status: 'open' };
+    }
+  }
+
   history.sort((a, b) => a.at.localeCompare(b.at));
   history.forEach((e, i) => { e.seq = i + 1; e.id = format('event', i + 1, e.at); });
 
   const genesis: State = {
     quotes, schemes, members, endorsements, reversals, approvals, claims, notes, receipts, intermediaries, providers,
+    aiRecords, reviews, duplicateReviews: {},
     config: { windows: { ...DEFAULT_WINDOWS }, effectiveFrom: date(anchorMs - 200 * DAY), version: 1 },
     counters: { ...counters, event: history.length }, commission,
   };

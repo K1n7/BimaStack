@@ -140,3 +140,55 @@ export async function suggestQuery(question: string, words: QueryWords, today: s
     session.destroy();
   }
 }
+
+// ---------------------------------------------------------------- reading a medical declaration (AI-03)
+
+export const MODEL_NAME = 'Chrome built-in model, on this device';
+
+/** The prompt for a declaration: the guide's conditions, the people named, what the rules found, and the text. */
+export function declarationPrompt(text: string, people: string[], guide: { code: string; name: string }[], found: { code: string; person?: string }[]): string {
+  return [
+    'You read medical declarations from a group health insurance proposal in Kenya. The text may mix English and Swahili.',
+    'List each medical condition that a person says they have now, or had in the past. For each, choose the closest code from this list:',
+    ...guide.map((g) => `- ${g.code}: ${g.name}`),
+    'Leave out: conditions a person says they do not have; conditions of relatives ("mother had cancer"); anything not on the list; anything you are unsure of.',
+    'quote must copy the exact words from the text that name the condition, no more than 12 words. person must be one of these names, or left out: ' + (people.length ? people.join('; ') : '(none listed)') + '.',
+    'severe is true only if the text says the condition is uncontrolled, recent, or needed a hospital admission.',
+    found.length ? 'These were already found; do not repeat them: ' + found.map((f) => `${f.code}${f.person ? ` for ${f.person}` : ''}`).join(', ') + '.' : '',
+    'Answer with JSON only.',
+    '',
+    'Text:',
+    text.slice(0, 4000),
+  ].filter(Boolean).join('\n');
+}
+
+/**
+ * Asks the on-device model for conditions the word list missed. Returns its raw answer, which must go through
+ * validateAiFindings: every finding has to quote the text and name a condition in the guide. Call from a click.
+ */
+export async function suggestFindings(text: string, people: string[], guide: { code: string; name: string }[], found: { code: string; person?: string }[], onProgress?: (share: number) => void, signal?: AbortSignal): Promise<unknown> {
+  const lm = api();
+  if (!lm || !text.trim()) return null;
+  const schema = {
+    type: 'object', required: ['findings'],
+    properties: {
+      findings: {
+        type: 'array',
+        items: {
+          type: 'object', required: ['code', 'quote'],
+          properties: { code: { type: 'string', enum: guide.map((g) => g.code) }, quote: { type: 'string' }, person: { type: 'string' }, severe: { type: 'boolean' }, reason: { type: 'string' } },
+        },
+      },
+    },
+  };
+  const session = await lm.create({
+    ...LANGUAGES, signal,
+    monitor(m: EventTarget) { m.addEventListener('downloadprogress', (e) => onProgress?.((e as ProgressEvent).loaded)); },
+  });
+  try {
+    try { return JSON.parse(await session.prompt(declarationPrompt(text, people, guide, found), { responseConstraint: schema, signal })); }
+    catch { return null; }
+  } finally {
+    session.destroy();
+  }
+}

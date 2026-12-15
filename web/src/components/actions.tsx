@@ -7,7 +7,11 @@ import { PLANS, ageAt, annualRate, deletionRefund, proRata } from '../domain/rat
 import { REFUND_APPROVAL_THRESHOLD } from '../domain/permissions';
 import type { Member, PlanCode, ReasonCode, Relation, Scheme, Sex } from '../domain/types';
 import { onCover } from '../domain/analytics';
-import { kes, todayIso } from '../lib/format';
+import { matchesFor } from '../domain/duplicates';
+import { termsLoading } from '../domain/underwriting';
+import { kes, todayIso, date } from '../lib/format';
+import { DeclarationEditor, decisionFor, draftFindings, draftInput, draftProblem, emptyDraft, useAiOutcome, type DeclarationDraft } from './declarations';
+import { Link } from 'react-router-dom';
 
 type Target = { type: 'scheme' | 'endorsement' | 'member'; id: string };
 const clampDate = (s: Scheme) => { const t = todayIso(); return t < s.startDate ? s.startDate : t > s.endDate ? s.endDate : t; };
@@ -24,18 +28,28 @@ export function AddMemberDrawer({ scheme, open, onClose, prefill, onDone }: { sc
   const [principalId, setPrincipal] = useState(prefill?.principalId ?? principals[0]?.id ?? '');
   const [categoryId, setCat] = useState(scheme.categories[0].id);
   const [eff, setEff] = useState(prefill?.effectiveDate ?? clampDate(scheme));
-  const [declared, setDeclared] = useState('');
+  const [draft, setDraft] = useState<DeclarationDraft>(emptyDraft());
+  const aiOutcome = useAiOutcome();
   const catId = relation === 'principal' ? categoryId : s.members[principalId]?.categoryId ?? categoryId;
   const plan = scheme.categories.find((c) => c.id === catId)?.plan ?? 'ESS';
   const annual = dob ? Math.round(annualRate(plan, relation, Math.max(0, ageAt(dob, eff))) * (1 + scheme.loadingPct / 100) * (1 - scheme.discountPct / 100)) : 0;
   const pr = dob ? proRata(annual, eff, scheme.endDate) : null;
+  // UW-08: decided terms load the debit; DQ-01: warn if this person already looks to be on cover.
+  const decided = draftFindings(draft, []).map((f) => decisionFor(draft, f));
+  const loading = termsLoading(decided.flatMap((d) => (d?.action === 'load' ? [{ action: 'load' as const, loadingPct: d.loadingPct }] : [])));
+  const debit = pr ? Math.round(pr.amount * (1 + loading / 100)) : 0;
+  const problem = draftProblem(draft, []);
+  const lookalikes = name.trim().split(/\s+/).length >= 2 && dob ? matchesFor(s, { name, dob, sex }, todayIso()) : [];
   const save = () => {
-    if (run((st, a, now) => addMember(st, a, scheme.id, { name, sex, dob, relation, principalId: relation === 'principal' ? undefined : principalId, categoryId, effectiveDate: eff, declared: declared.trim() || undefined }, now), 'Member added')) (onDone ?? onClose)();
+    if (run((st, a, now) => addMember(st, a, scheme.id, { name, sex, dob, relation, principalId: relation === 'principal' ? undefined : principalId, categoryId, effectiveDate: eff, declaration: draftInput(draft, []) }, now), 'Member added')) {
+      aiOutcome(draft, []);
+      (onDone ?? onClose)();
+    }
   };
   return (
     <Drawer open={open} onClose={onClose} eyebrow={`${scheme.name} · ${scheme.id}`} title="Add a member" description="The member is on cover from the effective date. The change sits in a 6-hour failsafe window."
-      status={pr ? `Debit of ${kes(pr.amount)} for ${pr.days} days` : undefined}
-      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button icon="check" onClick={save}>Add member</Button></>}>
+      status={problem ? `Before adding: ${problem}` : pr ? `Debit of ${kes(debit)} for ${pr.days} days` : undefined}
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button icon="check" disabled={!!problem} title={problem ?? undefined} onClick={save}>Add member</Button></>}>
       <div className="stack" style={{ gap: 'var(--space-5)' }}>
         <TextField label="Full name" value={name} onChange={(e) => setName(e.target.value)} />
         <RadioGroup label="Relation" inline value={relation} onChange={(v) => setRelation(v as Relation)} options={[{ value: 'principal', label: 'Principal' }, { value: 'spouse', label: 'Spouse' }, { value: 'child', label: 'Child' }]} />
@@ -45,8 +59,14 @@ export function AddMemberDrawer({ scheme, open, onClose, prefill, onDone }: { sc
         <RadioGroup label="Sex" inline value={sex} onChange={(v) => setSex(v as Sex)} options={[{ value: 'F', label: 'Female' }, { value: 'M', label: 'Male' }]} />
         <DateField label="Date of birth" value={dob} onChange={(e) => setDob(e.target.value)} hint={dob ? `Age ${ageAt(dob, eff)} at the effective date` : undefined} />
         <DateField label="Effective date" value={eff} min={scheme.startDate} max={scheme.endDate} onChange={(e) => setEff(e.target.value)} hint="The waiting clock starts on this date." />
-        <TextField label="Declared conditions" optional value={declared} onChange={(e) => setDeclared(e.target.value)} placeholder="For example, asthma" />
-        {pr ? <Callout tone="info" title={`Premium: ${kes(pr.amount)}`}>{pr.days} days from the effective date to {scheme.endDate} of {kes(annual)} a year on {PLANS[plan].name}.</Callout> : null}
+        {lookalikes.length ? (
+          <Callout tone="warning" title={lookalikes.length === 1 ? 'This person may already be on cover' : `${lookalikes.length} people on cover look like this one`}>
+            <ul className="signal-list">{lookalikes.map((x) => <li key={x.member.id}><Link to={`/members/${x.member.id}`}>{x.member.name}</Link> ({x.member.id}, born {date(x.member.dob)}) on {s.schemes[x.member.schemeId]?.name}: {x.reasons.join(', ').toLowerCase()}.</li>)}</ul>
+            Check before adding them again. Being on two schemes can be right, for example with two employers.
+          </Callout>
+        ) : null}
+        <DeclarationEditor draft={draft} onDraft={setDraft} label="Declared conditions" />
+        {pr ? <Callout tone="info" title={`Premium: ${kes(debit)}`}>{pr.days} days from the effective date to {scheme.endDate} of {kes(annual)} a year on {PLANS[plan].name}{loading ? `, with a ${loading}% loading for declared conditions` : ''}.</Callout> : null}
       </div>
     </Drawer>
   );

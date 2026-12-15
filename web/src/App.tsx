@@ -12,6 +12,8 @@ import { MembersPage } from './pages/Members';
 import { EndorsementsPage } from './pages/Endorsements';
 import { RenewalsPage, RenewalWorkbench } from './pages/Renewals';
 import { PricingPage } from './pages/Pricing';
+import { DuplicatesPage } from './pages/Duplicates';
+import { AiPage } from './pages/Ai';
 import { ReversalsPage, RequestReversal } from './pages/Reversals';
 import { ApprovalsPage } from './pages/Approvals';
 import { PortfolioPage } from './pages/Portfolio';
@@ -61,6 +63,7 @@ export function App() {
             <Route path="policies" element={g(<PoliciesPage />)} />
             <Route path="policies/:id" element={g(<PolicyDetail />)} />
             <Route path="members" element={g(<MembersPage />)} />
+            <Route path="members/duplicates" element={g(<DuplicatesPage />)} />
             <Route path="members/:id" element={g(<MembersPage />)} />
             <Route path="endorsements" element={g(<EndorsementsPage />)} />
             <Route path="pricing" element={g(<PricingPage />)} />
@@ -78,6 +81,7 @@ export function App() {
             <Route path="notes" element={g(<NotesPage />)} />
             <Route path="commission" element={g(<CommissionPage />)} />
             <Route path="settings/failsafe" element={g(<FailsafeSettings />)} />
+            <Route path="settings/ai" element={g(<AiPage />)} />
             <Route path="audit" element={g(<AuditPage />)} />
             <Route path="audit/point-in-time" element={g(<PointInTime />)} />
             <Route path="my-scheme" element={g(<HrScheme />)} />

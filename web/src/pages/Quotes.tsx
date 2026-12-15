@@ -1,12 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ActionBar, Badge, Button, Callout, DataTable, DateField, DescriptionList, FilterTabs, FormSection, IconButton,
-  OptionCard, PageHeader, Pagination, Panel, SearchField, SelectField, Stepper, StatusChip, TextField,
+  OptionCard, PageHeader, Pagination, Panel, SearchField, SelectField, Stepper, StatusChip, TextArea, TextField,
 } from '../ui';
 import { store, useLedger, useSession } from '../app/ledger';
 import { PLANS, RULES, aPct, checkCensus, rateCensus, benefitLabel, ageAt, ageBand, annualRate } from '../domain/rating';
-import { createQuote, bindQuote } from '../domain/commands';
+import { createQuote, bindQuote, quoteDeclarations } from '../domain/commands';
+import { QUOTE_COUNTIES, QUOTE_INDUSTRIES, readProposal, termText, type ProposalReading } from '../domain/underwriting';
+import { censusRepeats, matchesFor } from '../domain/duplicates';
+import { DeclarationEditor, SAMPLE_PROPOSAL, draftInput, draftProblem, emptyDraft, useAiOutcome, type DeclarationDraft } from '../components/declarations';
 import type { Approval, CensusLine, PlanCode, Quote, Relation, Sex } from '../domain/types';
 import { BENEFIT_HEADS } from '../domain/types';
 import { can } from '../domain/permissions';
@@ -145,18 +148,50 @@ export function NewQuote() {
   const [census, setCensus] = useState<CensusLine[]>([]);
   const [plan, setPlan] = useState<PlanCode>('STD');
   const [discount, setDiscount] = useState(0);
+  // UW-08: an optional proposal form, read into the scheme details and the declared conditions.
+  const [form, setForm] = useState('');
+  const formFile = useRef<HTMLInputElement>(null);
+  const [reading, setReading] = useState<ProposalReading | null>(null);
+  const [draft, setDraft] = useState<DeclarationDraft>(emptyDraft());
+  const aiOutcome = useAiOutcome();
+  const people = [...new Set([...(reading?.people ?? []), ...census.map((c) => c.name)])];
+  const problem = draft.text.trim() ? draftProblem(draft, people) : null;
+  const decl = useMemo(() => {
+    const input = draft.text.trim() && census.length && !problem ? draftInput(draft, people) : undefined;
+    if (!input) return undefined;
+    try { return { input, q: quoteDeclarations(input, census, plan, start, persona.name, '') }; } catch { return undefined; }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, census, plan, start, problem]);
+  const loading = decl?.q.loadingPct ?? 0;
   const issues = checkCensus(census, start);
   const errors = issues.filter((i) => i.severity === 'error');
-  const r = census.length ? rateCensus(census, plan, start, discount) : null;
+  const r = census.length ? rateCensus(census, plan, start, discount, loading) : null;
+  // DQ-01: people listed twice in the census, and people already on cover elsewhere.
+  const repeats = useMemo(() => censusRepeats(census), [census]);
+  const already = useMemo(() => census.slice(0, 300).flatMap((c, i) => matchesFor(s, { name: c.name, dob: c.dob, sex: c.sex }, todayIso()).slice(0, 1).map((m) => ({ line: i + 1, c, ...m }))), [census, s]);
   const principals = census.filter((c) => c.relation === 'principal').length;
   const mandate = isInt ? 0 : RULES.underwriterDiscountMandatePct;
   const steps = ['Scheme details', 'Census', 'Plan and price', 'Review'];
-  const canNext = [name.trim().length > 1 && !!start, census.length > 0 && !errors.length, discount >= 0 && discount <= RULES.maxDiscountPct, true][step];
+  const canNext = [name.trim().length > 1 && !!start, census.length > 0 && !errors.length, discount >= 0 && discount <= RULES.maxDiscountPct && !problem, true][step];
+  const readForm = () => {
+    const rd = readProposal(form, Object.values(s.intermediaries), new Date().getUTCFullYear());
+    setReading(rd);
+    setDraft({ ...emptyDraft(form), decisions: draft.decisions });
+  };
+  const useReading = () => {
+    if (!reading) return;
+    if (reading.schemeName) setName(reading.schemeName.value);
+    if (reading.industry) setIndustry(reading.industry.value);
+    if (reading.county) setCounty(reading.county.value);
+    if (reading.intermediary && !isInt) setInt(reading.intermediary.value);
+    if (reading.startDate) setStart(reading.startDate.value);
+  };
 
   const submit = () => {
     const before = new Set(Object.keys(s.quotes));
-    const ok = run((st, a, now) => createQuote(st, a, { schemeName: name, industry, county, intermediaryId, plan, startDate: start, census, discountPct: discount }, now), discount > mandate ? 'Quote sent for approval' : 'Quote created');
+    const ok = run((st, a, now) => createQuote(st, a, { schemeName: name, industry, county, intermediaryId, plan, startDate: start, census, discountPct: discount, declarations: decl?.input }, now), discount > mandate ? 'Quote sent for approval' : 'Quote created');
     if (ok) {
+      aiOutcome(draft, people);
       const id = Object.keys(store.state.quotes).find((k) => !before.has(k));
       nav(id ? `/quotes/${id}` : '/quotes');
     }
@@ -167,10 +202,34 @@ export function NewQuote() {
       <PageHeader title="New quote" description="A census, a plan and a price. Binding comes after, from the quote." />
       <Stepper steps={steps.map((label, i) => ({ label, status: i < step ? 'complete' : i === step ? 'current' : 'upcoming' }))} />
       {step === 0 && (
+        <Panel title="Start from a proposal form" description="Optional. Paste the form’s text or open a text file: the details below are filled from it, and declared conditions come up for your decision on the price step. Read in this browser; nothing is uploaded.">
+          <Stack gap={3}>
+            <TextArea label="Proposal form text" optional rows={5} value={form} onChange={(e) => { setForm(e.target.value); setReading(null); }} placeholder="Name of company: …&#10;Nature of business: …&#10;Medical declarations: …" />
+            <Row wrap>
+              <Button variant="secondary" icon="policy" disabled={!form.trim()} onClick={readForm}>Read the form</Button>
+              <input ref={formFile} type="file" accept=".txt,text/plain" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (f) { setForm((await f.text()).slice(0, 20_000)); setReading(null); } e.target.value = ''; }} />
+              <Button variant="ghost" onClick={() => formFile.current?.click()}>Open a text file</Button>
+              <button type="button" className="link-button" onClick={() => { setForm(SAMPLE_PROPOSAL); setReading(null); }}>Try a synthetic sample form</button>
+            </Row>
+            {reading ? (
+              <div className="proposal-read">
+                {[['Scheme name', reading.schemeName?.value, reading.schemeName?.source], ['Industry', reading.industry?.value, reading.industry?.source], ['County', reading.county?.value, reading.county?.source],
+                  ['Intermediary', reading.intermediary ? s.intermediaries[reading.intermediary.value]?.name : undefined, reading.intermediary?.source], ['Cover starts', reading.startDate ? date(reading.startDate.value) : undefined, reading.startDate?.source],
+                  ['Employees', reading.employees?.value, reading.employees?.source]].map(([label, value, src]) => (
+                  <div key={String(label)} className="proposal-read__row"><span className="muted">{label}</span><strong>{value ?? <span className="muted">Not found</span>}</strong>{src ? <small className="muted">from “{String(src)}”</small> : null}</div>
+                ))}
+                <p className="hint">{reading.findings.length ? `${reading.findings.length} declared condition${reading.findings.length > 1 ? 's' : ''} for ${new Set(reading.findings.map((f) => f.person ?? '')).size} ${new Set(reading.findings.map((f) => f.person ?? '')).size === 1 ? 'person' : 'people'}: you decide the terms on the Plan and price step.` : 'No declared conditions found.'} {reading.people.length ? `${reading.people.length} people named on the form.` : ''}</p>
+                <Row><Button icon="check" onClick={useReading} disabled={!reading.schemeName && !reading.industry && !reading.county && !reading.startDate && !reading.intermediary}>Use these details</Button></Row>
+              </div>
+            ) : null}
+          </Stack>
+        </Panel>
+      )}
+      {step === 0 && (
         <FormSection title="Scheme details" description="Who the cover is for and when it starts." columns={2}>
           <TextField className="bs-span-full" label="Scheme name" value={name} onChange={(e) => setName(e.target.value)} placeholder="For example, Kisumu Fresh Produce" />
-          <SelectField label="Industry" value={industry} onChange={(e) => setIndustry(e.target.value)} options={['Retail', 'Hospitality', 'Manufacturing', 'Logistics', 'Professional services', 'Education', 'Agriculture', 'Health', 'Technology', 'Construction']} />
-          <SelectField label="County" value={county} onChange={(e) => setCounty(e.target.value)} options={['Nairobi', 'Mombasa', 'Kisumu', 'Nakuru', 'Uasin Gishu', 'Kiambu', 'Machakos', 'Nyeri', 'Kakamega', 'Kilifi']} />
+          <SelectField label="Industry" value={industry} onChange={(e) => setIndustry(e.target.value)} options={QUOTE_INDUSTRIES} />
+          <SelectField label="County" value={county} onChange={(e) => setCounty(e.target.value)} options={QUOTE_COUNTIES} />
           <SelectField label="Intermediary" value={intermediaryId} disabled={isInt} onChange={(e) => setInt(e.target.value)} options={Object.values(s.intermediaries).map((i) => ({ value: i.id, label: i.name }))} />
           <DateField label="Cover starts" value={start} onChange={(e) => setStart(e.target.value)} />
         </FormSection>
@@ -179,6 +238,8 @@ export function NewQuote() {
         <Panel title="Census" description={`Principals must be 18 to ${RULES.maxPrincipalAge}; children are covered to ${RULES.maxChildAge}. Under ${RULES.minSmeLives} principals is rated as Micro.`}>
           <CensusEditor census={census} setCensus={setCensus} start={start} />
           {census.length ? <p className="hint">{census.length} lives, {principals} principals · {principals < RULES.minSmeLives ? 'Micro' : 'SME'} · {errors.length} errors, {issues.length - errors.length} warnings</p> : null}
+          {repeats.length ? <Callout tone="warning" title={`${repeats.length} ${repeats.length === 1 ? 'person looks' : 'people look'} to be listed twice`}><ul className="signal-list">{repeats.map((x) => <li key={`${x.first}-${x.second}`}>Lines {x.first} and {x.second}: {census[x.first - 1].name} and {census[x.second - 1].name} ({x.reasons.join(', ').toLowerCase()}).</li>)}</ul></Callout> : null}
+          {already.length ? <Callout tone="info" title={`${already.length} ${already.length === 1 ? 'person is' : 'people are'} already on cover elsewhere`}><ul className="signal-list">{already.slice(0, 8).map((x) => <li key={x.line}>Line {x.line}, {x.c.name}: looks like <IdLink to={`/members/${x.member.id}`}>{x.member.id}</IdLink> on {s.schemes[x.member.schemeId]?.name} ({x.reasons.join(', ').toLowerCase()}).</li>)}</ul>Check with the client: they may have moved jobs, or be covered twice.</Callout> : null}
         </Panel>
       )}
       {step === 2 && r && (
@@ -192,6 +253,12 @@ export function NewQuote() {
                 ))}
               </div>
             </Panel>
+            {draft.text.trim() ? (
+              <Panel title="Declared conditions" description="From the proposal form. The guide proposes terms; you decide each one. Loadings are weighted by each person’s book rate to give the scheme loading.">
+                <DeclarationEditor draft={draft} onDraft={setDraft} people={people} showText={false} />
+                {decl ? <p className="hint">Scheme loading from declarations: <strong>{decl.q.loadingPct}%</strong>{decl.q.findings.filter((f) => !census.some((c) => c.name.toLowerCase() === f.person.toLowerCase())).length ? '. People not found in the census are rated at the average rate.' : '.'}</p> : null}
+              </Panel>
+            ) : null}
             <Panel title="Discount" description={isInt ? 'Intermediaries quote at book rates. Any discount goes to underwriting as a referral.' : `Your mandate is up to ${mandate}%. Above that, the quote waits for management.`}>
               <TextField label="Discount" type="number" min={0} max={RULES.maxDiscountPct} width="short" suffix="%" value={discount} onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
                 hint={discount > mandate ? `Above the ${mandate}% ${isInt ? 'band' : 'mandate'}: this quote will need management approval before it can be bound.` : undefined} />
@@ -201,6 +268,7 @@ export function NewQuote() {
             <table className="simple-table">
               <tbody>
                 <tr><td>Gross premium</td><td className="r num">{kes(r.gross)}</td></tr>
+                {loading ? <tr><td>Loading {loading}% for declarations</td><td className="r num">{kes(r.loading)}</td></tr> : null}
                 <tr><td>Discount {discount}%</td><td className="r num">−{kes(r.discount)}</td></tr>
                 <tr><th>Annual premium</th><th className="r num">{kes(r.net)}</th></tr>
                 <tr><td>Per life</td><td className="r num">{kes(r.net / Math.max(1, r.lives))}</td></tr>
@@ -219,6 +287,7 @@ export function NewQuote() {
             { label: 'Industry and county', value: `${industry}, ${county}` }, { label: 'Intermediary', value: s.intermediaries[intermediaryId].name },
             { label: 'Cover starts', value: date(start) }, { label: 'Plan', value: PLANS[plan].name },
             { label: 'Lives', value: `${census.length} (${principals} principals)` }, { label: 'Annual premium', value: <strong className="num">{kes(r.net)}</strong> },
+            ...(decl ? [{ label: 'Declared conditions', value: decl.q.findings.map((f) => `${f.person ? `${f.person}: ` : ''}${f.name}, ${termText({ action: f.action, loadingPct: f.loadingPct, until: f.months ? `${f.months} months from the start` : undefined })}`).join('; ') }] : []),
           ]} />
           {issues.some((i) => i.severity === 'warning') ? <Callout tone="info" title="Warnings carried on the quote">{issues.filter((i) => i.severity === 'warning').map((i) => i.message).join(' ')}</Callout> : null}
           {discount > mandate ? <Callout tone="warning" title="This quote needs approval">A {discount}% discount is above the {mandate}% {isInt ? 'intermediary band' : 'underwriter mandate'}. Management will see it in their approvals.</Callout> : null}
@@ -268,6 +337,17 @@ export function QuoteDetail() {
       {canBind ? <Callout tone="info" title="Binding starts a 12-hour failsafe window">Cover is live straight away. Until the window ends, you can correct or reverse the scheme without approval, as long as no claims or payments are attached.</Callout> : null}
       <TwoCol
         main={<>
+          {q.declarations ? (
+            <Panel title="Declared conditions" description={`From the proposal form, decided by ${q.declarations.by}. They add a ${q.declarations.loadingPct}% loading, weighted by each person’s book rate; each term goes to its member when the quote is bound.`}>
+              <table className="simple-table"><tbody>
+                {q.declarations.findings.map((f, i) => (
+                  <tr key={i}><td><strong>{f.name}</strong>{f.person ? <> · {f.person}</> : null}<br /><small className="muted">Declared as “{f.source}”</small></td>
+                    <td>{termText({ action: f.action, loadingPct: f.loadingPct, until: f.months ? `${f.months} months after the start` : undefined })}{f.guide ? <><br /><small className="muted">Guide said: {f.guide.toLowerCase()}</small></> : null}</td></tr>
+                ))}
+              </tbody></table>
+              {q.declarations.aiRecordId ? <p className="hint">Some conditions were pointed out by on-device AI ({q.declarations.aiRecordId}) and checked by {q.declarations.by}.</p> : null}
+            </Panel>
+          ) : null}
           <Panel title="Census" description={`${q.census.length} lives on ${plan.name}, rated at the start date.`} flush>
             <DataTable rows={q.census.map((c, i) => { const age = Math.max(0, ageAt(c.dob, q.startDate)); return { ...c, id: String(i), premium: annualRate(q.plan, c.relation, age), band: ageBand(age) }; })}
               columns={[

@@ -35,7 +35,7 @@ interface Session {
   setTheme: (t: 'light' | 'dark') => void;
   toast: (t: Omit<ToastItem, 'id'>) => void;
   /** Runs a command as the current persona. Shows the rule that stopped it, or a success toast. Returns true on success. */
-  run: (cmd: (state: State, actor: Actor, now: number) => NewEvent[], success?: string) => boolean;
+  run: (cmd: (state: State, actor: Actor, now: number) => NewEvent[], success?: string, opts?: { quiet?: boolean }) => boolean;
 }
 
 const Ctx = createContext<Session | null>(null);
@@ -55,10 +55,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const toast = useCallback((t: Omit<ToastItem, 'id'>) => setToasts((x) => [...x.slice(-3), { ...t, id: Date.now() + Math.random() }]), []);
-  const run = useCallback<Session['run']>((cmd, success) => {
+  const run = useCallback<Session['run']>((cmd, success, opts) => {
     const r = store.run((state, now) => cmd(state, actor, now));
     if (r.error) { toast({ tone: 'danger', title: 'Not saved', body: r.error }); return false; }
-    toast({ tone: 'success', title: success ?? 'Saved', body: r.events[0]?.summary });
+    if (!opts?.quiet) toast({ tone: 'success', title: success ?? 'Saved', body: r.events[0]?.summary });
     return true;
   }, [actor, toast]);
 

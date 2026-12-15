@@ -3,6 +3,7 @@ import type { CommissionEntry, LedgerEvent, Put, State } from './ledger';
 import type {
   Actor, Approval, BenefitHead, CensusLine, Claim, DebitNote, Endorsement, Failsafe, FailsafeKind,
   ImpactLine, LifecycleStatus, Member, PlanCode, Quote, ReasonCode, Relation, ReversalRequest, Scheme, Segment, Sex, PricingTerms,
+  MemberTerm, QuoteDeclarations, AiRecord, AiFeature, ReviewRequest,
 } from './types';
 import { format, type IdKind } from './ids';
 import { PLANS, RULES, aPct, ageAt, annualRate, checkCensus, deletionRefund, fmt, proRata, rateCensus, renewalLoading, daysBetween } from './rating';
@@ -11,6 +12,8 @@ import { CLAIMS_AUTHORITY_LIMIT, REFUND_APPROVAL_THRESHOLD, can } from './permis
 import { evaluateClaim } from './fraud';
 import { schemePremiumOf, SYSTEM } from './synthetic';
 import { schemeExperience } from './analytics';
+import { declarationsLoading, termsFrom, termsLoading, termText, type Decision, type Finding } from './underwriting';
+import { pairId } from './duplicates';
 
 export type NewEvent = Omit<LedgerEvent, 'seq' | 'id' | 'at'> & { at?: string };
 
@@ -80,6 +83,22 @@ export function activityOn(s: State, target: { type: string; id: string }): stri
 export interface QuoteInput {
   schemeName: string; segment?: Segment; industry: string; county: string; intermediaryId: string;
   plan: PlanCode; startDate: string; census: CensusLine[]; discountPct: number; loadingPct?: number;
+  /** UW-08: conditions read from the proposal form, each with a person's decision. */
+  declarations?: DeclarationInput;
+}
+
+/** Findings from a declaration and the decision a person made on each; the rules turn them into terms. */
+export interface DeclarationInput { findings: Finding[]; decisions: (Decision | null)[]; aiRecordId?: string }
+
+/** A quote's declarations as decided terms, with the scheme loading they add, weighted by book rate. */
+export function quoteDeclarations(d: DeclarationInput, census: CensusLine[], plan: PlanCode, startDate: string, by: string, at: string): QuoteDeclarations {
+  const terms = termsFrom(d.findings, d.decisions, startDate, by, at, d.aiRecordId);
+  const findings = terms.map((t, i) => ({
+    person: d.findings[i].person ?? '', code: t.code, name: t.name, icd10: t.icd10, action: t.action, source: t.source,
+    ...(t.loadingPct ? { loadingPct: t.loadingPct } : {}), ...(t.action === 'wait' ? { months: d.decisions[i]!.months } : {}), ...(t.guide ? { guide: t.guide } : {}),
+  }));
+  const rates = census.map((l) => ({ name: l.name, rate: annualRate(plan, l.relation, Math.max(0, ageAt(l.dob, startDate))) }));
+  return { findings, loadingPct: declarationsLoading(findings, rates), by, at, ...(d.aiRecordId ? { aiRecordId: d.aiRecordId } : {}) };
 }
 
 export function createQuote(state: State, actor: Actor, input: QuoteInput, now: number): NewEvent[] {
@@ -92,11 +111,19 @@ export function createQuote(state: State, actor: Actor, input: QuoteInput, now: 
   if (input.discountPct < 0 || input.discountPct > RULES.maxDiscountPct) fail(`Discount must be between 0 and ${RULES.maxDiscountPct}%.`);
   const principals = input.census.filter((x) => x.relation === 'principal').length;
   const segment: Segment = input.segment ?? (principals < RULES.minSmeLives ? 'Micro' : 'SME');
-  const r = rateCensus(input.census, input.plan, input.startDate, input.discountPct, input.loadingPct ?? 0);
+  let declarations: QuoteDeclarations | undefined;
+  if (input.declarations?.findings.length) {
+    try { declarations = quoteDeclarations(input.declarations, input.census, input.plan, input.startDate, actor.name, c.iso); }
+    catch (e) { fail(e instanceof Error ? e.message : 'A declared condition needs a decision.'); }
+  }
+  const loadingPct = Math.round(((input.loadingPct ?? 0) + (declarations?.loadingPct ?? 0)) * 10) / 10;
+  if (loadingPct < 0 || loadingPct > RULES.maxLoadingPct) fail(`Loading must be between 0 and ${RULES.maxLoadingPct}%.`);
+  const r = rateCensus(input.census, input.plan, input.startDate, input.discountPct, loadingPct);
   const quote: Quote = {
     id: c.id('quote', segment === 'Micro' ? 'MIC' : 'SME'), schemeName: input.schemeName.trim(), segment, industry: input.industry, county: input.county,
     intermediaryId: input.intermediaryId, plan: input.plan, startDate: input.startDate, census: input.census,
-    discountPct: input.discountPct, loadingPct: input.loadingPct ?? 0, premium: r.net, status: 'quoted', createdBy: actor.name, createdAt: c.iso,
+    discountPct: input.discountPct, loadingPct, premium: r.net, status: 'quoted', createdBy: actor.name, createdAt: c.iso,
+    ...(declarations ? { declarations } : {}),
   };
   // Intermediaries quote within band only: any discount from them is a referral (IN-01).
   const mandate = actor.role === 'intermediary' ? 0 : RULES.underwriterDiscountMandatePct;
@@ -112,7 +139,7 @@ export function createQuote(state: State, actor: Actor, input: QuoteInput, now: 
   }
   events.push({
     actor, type: 'quote_created', subject: { type: 'quote', id: quote.id, label: quote.schemeName },
-    summary: `Quoted ${quote.schemeName}: ${input.census.length} lives on ${planName(input.plan)}, KES ${fmt(r.net)} a year${input.discountPct ? ` after ${aPct(input.discountPct)} discount` : ''}.`,
+    summary: `Quoted ${quote.schemeName}: ${input.census.length} lives on ${planName(input.plan)}, KES ${fmt(r.net)} a year${input.discountPct ? ` after ${aPct(input.discountPct)} discount` : ''}${declarations ? `; ${declarations.findings.length} declared condition${declarations.findings.length === 1 ? '' : 's'} add${declarations.findings.length === 1 ? 's' : ''} a ${declarations.loadingPct}% loading` : ''}.`,
     put, mandate: `${mandate}% discount authority`,
   });
   if (quote.approvalId) events.push({ actor, type: 'approval_requested', subject: { type: 'approval', id: quote.approvalId, label: quote.schemeName }, summary: `Asked management to approve ${aPct(input.discountPct)} discount on ${quote.schemeName}.` });
@@ -355,6 +382,18 @@ export function bindQuote(state: State, actor: Actor, quoteId: string, now: numb
     return { id, schemeId: scheme.id, principalId: '', relation: line.relation, name: line.name, sex: line.sex, dob: line.dob, categoryId: 'CAT-A', entryDate: q.startDate, startDate: q.startDate, status: 'failsafe' as LifecycleStatus, failsafe: fs, declaredConditions: [] };
   });
   members.forEach((m, i) => { m.principalId = ids[q.census[i].family]; });
+  // UW-08: each declared condition goes to the member it names, with its terms counted from the start date.
+  const key = (n: string) => n.toLowerCase().replace(/\s+/g, ' ').trim();
+  for (const f of q.declarations?.findings ?? []) {
+    const m = members.find((x) => key(x.name) === key(f.person));
+    if (!m) continue;
+    m.declaredConditions = [...new Set([...m.declaredConditions, f.name])];
+    const until = f.action === 'wait' && f.months ? new Date(Date.UTC(+q.startDate.slice(0, 4), +q.startDate.slice(5, 7) - 1 + f.months, +q.startDate.slice(8, 10))).toISOString().slice(0, 10) : undefined;
+    m.terms = [...(m.terms ?? []), {
+      code: f.code, name: f.name, icd10: f.icd10, action: f.action, ...(f.loadingPct ? { loadingPct: f.loadingPct } : {}), ...(until ? { until } : {}),
+      source: f.source, ...(f.guide ? { guide: f.guide } : {}), by: q.declarations!.by, at: q.declarations!.at, ...(q.declarations!.aiRecordId ? { aiRecordId: q.declarations!.aiRecordId } : {}),
+    }];
+  }
   const premium = schemePremiumOf(scheme, members);
   const dn: DebitNote = { id: c.id('debit'), schemeId: scheme.id, kind: 'debit', amount: premium, date: c.today, dueDate: new Date(now + 30 * DAY).toISOString().slice(0, 10), reason: 'New business: annual premium', sourceId: q.id, paid: 0 };
   return c.withCounters([
@@ -370,7 +409,7 @@ export function bindQuote(state: State, actor: Actor, quoteId: string, now: numb
 
 // ---------------------------------------------------------------- endorsements (UW-02, UW-03, UW-04, ST-03)
 
-export interface AddMemberInput { name: string; sex: Sex; dob: string; relation: Relation; principalId?: string; categoryId: string; effectiveDate: string; declared?: string }
+export interface AddMemberInput { name: string; sex: Sex; dob: string; relation: Relation; principalId?: string; categoryId: string; effectiveDate: string; declared?: string; declaration?: DeclarationInput }
 
 export function addMember(state: State, actor: Actor, schemeId: string, input: AddMemberInput, now: number): NewEvent[] {
   need(actor, 'endorse');
@@ -384,24 +423,37 @@ export function addMember(state: State, actor: Actor, schemeId: string, input: A
   if (issues.length) fail(issues[0].message);
   if (input.relation !== 'principal' && !input.principalId) fail('Choose the principal this dependant belongs to.');
   const principal = input.principalId ? state.members[input.principalId] : undefined;
+  // UW-08: decided terms for any conditions declared on joining. The guide proposes; a person has decided each.
+  let terms: MemberTerm[] = [];
+  if (input.declaration?.findings.length) {
+    try { terms = termsFrom(input.declaration.findings, input.declaration.decisions, input.effectiveDate, actor.name, c.iso, input.declaration.aiRecordId); }
+    catch (e) { fail(e instanceof Error ? e.message : 'A declared condition needs a decision.'); }
+  }
+  const memberLoading = termsLoading(terms);
   const fs = c.failsafe('member_add');
   const id = c.id('member');
   const member: Member = {
     id, schemeId, principalId: input.relation === 'principal' ? id : input.principalId!, relation: input.relation, name: input.name.trim(),
     sex: input.sex, dob: input.dob, categoryId: principal?.categoryId ?? input.categoryId, entryDate: input.effectiveDate,
-    startDate: input.effectiveDate, status: 'failsafe', failsafe: fs, declaredConditions: input.declared ? [input.declared] : [],
+    startDate: input.effectiveDate, status: 'failsafe', failsafe: fs,
+    declaredConditions: [...new Set([...(input.declared ? [input.declared] : []), ...terms.map((t) => t.name)])],
+    ...(terms.length ? { terms } : {}),
   };
   const plan = s.categories.find((x) => x.id === member.categoryId)!.plan;
   const annual = Math.round(annualRate(plan, member.relation, ageAt(member.dob, input.effectiveDate)) * (1 + s.loadingPct / 100) * (1 - s.discountPct / 100));
   const pr = proRata(annual, input.effectiveDate, s.endDate);
+  const amount = Math.round(pr.amount * (1 + memberLoading / 100));
+  const declaredText = terms.map((t) => `${t.name}: ${termText(t)}`).join('; ');
   const end: Endorsement = {
-    id: c.id('endorsement'), schemeId, type: 'member_add', memberIds: [id], effectiveDate: input.effectiveDate, premiumDelta: pr.amount,
-    basis: `${pr.days} days from ${input.effectiveDate} to ${s.endDate} of KES ${fmt(annual)} a year, pro rata.`,
+    id: c.id('endorsement'), schemeId, type: 'member_add', memberIds: [id], effectiveDate: input.effectiveDate, premiumDelta: amount,
+    basis: `${pr.days} days from ${input.effectiveDate} to ${s.endDate} of KES ${fmt(annual)} a year, pro rata.${memberLoading ? ` Declared conditions add a ${memberLoading}% loading, so KES ${fmt(amount)}.` : ''}`,
     status: 'failsafe', failsafe: fs, createdBy: actor.name, createdAt: c.iso, details: { member: member.name, relation: member.relation },
+    ...(memberLoading ? { pricing: { basePremium: pr.amount, loadingPct: memberLoading, discountPct: 0, reason: `Declared on joining: ${declaredText}`, by: actor.name, at: c.iso } } : {}),
   };
-  const dn: DebitNote = { id: c.id('debit'), schemeId, kind: 'debit', amount: pr.amount, date: c.today, dueDate: new Date(now + 30 * DAY).toISOString().slice(0, 10), reason: `Member addition ${end.id}`, sourceId: end.id, paid: 0 };
+  const dn: DebitNote = { id: c.id('debit'), schemeId, kind: 'debit', amount, date: c.today, dueDate: new Date(now + 30 * DAY).toISOString().slice(0, 10), reason: `Member addition ${end.id}`, sourceId: end.id, paid: 0 };
   return c.withCounters([
-    { actor, type: 'member_added', subject: { type: 'endorsement', id: end.id, label: s.name }, schemeId, summary: `Added ${member.name} (${member.relation}) to ${s.name} from ${input.effectiveDate}; debit note ${dn.id} for KES ${fmt(pr.amount)}.`, put: { members: [member], endorsements: [end], notes: [dn] } },
+    { actor, type: 'member_added', subject: { type: 'endorsement', id: end.id, label: s.name }, schemeId, summary: `Added ${member.name} (${member.relation}) to ${s.name} from ${input.effectiveDate}; debit note ${dn.id} for KES ${fmt(amount)}.${terms.length ? ` Declared: ${declaredText}.` : ''}`, put: { members: [member], endorsements: [end], notes: [dn] },
+      ...(terms.some((t) => t.guide) ? { changes: terms.filter((t) => t.guide).map((t) => ({ field: t.name, before: `guide: ${t.guide}`, after: termText(t) })) } : {}) },
     { actor, type: 'failsafe_started', subject: { type: 'endorsement', id: end.id, label: s.name }, schemeId, summary: `${end.id} is live in failsafe until ${fs.endsAt}.` },
   ]);
 }
@@ -912,3 +964,79 @@ export function logEligibility(_state: State, actor: Actor, memberId: string, fo
 }
 
 export { daysBetween };
+
+// ---------------------------------------------------------------- on-device AI and human review (AI-02, AI-03)
+
+export const AI_FEATURES: Record<AiFeature, { name: string; sees: string; decides: string }> = {
+  census_mapping: { name: 'Census column suggestions', sees: 'Column headings and the shape of the values: the share filled, dates or numbers, number ranges. Never names, dates or amounts.', decides: 'Nothing. It suggests what a column holds; the underwriter checks every column before anyone is added.' },
+  search_reading: { name: 'Reading search questions', sees: 'The question typed, and the names of counties, industries, intermediaries, providers, schemes and underwriters.', decides: 'Nothing. It proposes filters, checked against the book, which the person sees and can change.' },
+  declaration_reading: { name: 'Reading medical declarations', sees: 'The declaration or proposal form text, and the list of conditions in the underwriting guide. It runs on this device, so health details are not sent anywhere.', decides: 'Nothing. It points at conditions, quoting the text; the guide proposes terms and an underwriter decides each one.' },
+};
+
+/** Records an on-device AI suggestion as it is made. */
+export function recordAiSuggestion(state: State, actor: Actor, input: { feature: AiFeature; model: string; subject?: AiRecord['subject']; input: string; output: string; outcome?: AiRecord['outcome']; detail?: string }, now: number): NewEvent[] {
+  const c = new Ctx(state, actor, now);
+  if (!AI_FEATURES[input.feature]) fail('Unknown AI feature.');
+  const rec: AiRecord = {
+    id: c.id('ai'), feature: input.feature, at: c.iso, by: actor.name, role: actor.role, model: input.model,
+    ...(input.subject ? { subject: input.subject } : {}), input: input.input.slice(0, 300), output: input.output.slice(0, 500),
+    outcome: input.outcome ?? 'pending', ...(input.outcome && input.outcome !== 'pending' ? { outcomeBy: actor.name, outcomeAt: c.iso } : {}), ...(input.detail ? { detail: input.detail.slice(0, 300) } : {}),
+  };
+  return c.withCounters([{ actor, type: 'ai_suggested', subject: { type: 'ai', id: rec.id, label: AI_FEATURES[input.feature].name }, summary: `${AI_FEATURES[input.feature].name}: ${rec.output}`, put: { aiRecords: [rec] } }]);
+}
+
+/** Records what the person did with a suggestion. Only they, or management, can. */
+export function resolveAiSuggestion(state: State, actor: Actor, id: string, outcome: 'accepted' | 'edited' | 'rejected', detail: string, now: number): NewEvent[] {
+  const c = new Ctx(state, actor, now);
+  const rec = state.aiRecords[id] ?? fail('That AI record no longer exists.');
+  if (rec.by !== actor.name && actor.role !== 'management') fail('Only the person who asked, or management, can record the outcome.');
+  if (!['pending', 'shown'].includes(rec.outcome)) fail('The outcome is already recorded.');
+  const next: AiRecord = { ...rec, outcome, outcomeBy: actor.name, outcomeAt: c.iso, ...(detail.trim() ? { detail: detail.trim().slice(0, 300) } : {}) };
+  return c.withCounters([{ actor, type: 'ai_resolved', subject: { type: 'ai', id, label: AI_FEATURES[rec.feature].name }, summary: `${AI_FEATURES[rec.feature].name} ${outcome}${detail.trim() ? `: ${detail.trim()}` : ''}.`, put: { aiRecords: [next] } }]);
+}
+
+/** The newest AI record a person made, for screens that need its number straight after recording it. */
+export const latestAiRecord = (state: State, by: string) => Object.values(state.aiRecords).filter((r) => r.by === by).sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id))[0];
+
+/** AI-03: a member or client asks for a person to look again at a decision about them. */
+export function requestReview(state: State, actor: Actor, subject: ReviewRequest['subject'], reason: string, now: number): NewEvent[] {
+  need(actor, 'review.request');
+  const c = new Ctx(state, actor, now);
+  if (subject.type === 'claim' && !state.claims[subject.id]) fail('Claim not found.');
+  if (subject.type === 'member' && !state.members[subject.id]) fail('Member not found.');
+  if (reason.trim().length < 10) fail('Say what you would like looked at again, in a sentence or two.');
+  if (Object.values(state.reviews).some((r) => r.status === 'open' && r.subject.type === subject.type && r.subject.id === subject.id)) fail('A review of this is already open. You will hear back on it.');
+  const r: ReviewRequest = { id: c.id('review'), subject, raisedBy: actor.name, role: actor.role, raisedAt: c.iso, reason: reason.trim().slice(0, 600), status: 'open' };
+  const schemeId = subject.type === 'claim' ? state.claims[subject.id].schemeId : state.members[subject.id].schemeId;
+  return c.withCounters([{ actor, type: 'review_requested', subject: { type: 'review', id: r.id, label: subject.label }, schemeId, summary: `${actor.name} asked for a person to review ${subject.type === 'claim' ? `claim ${subject.id}` : `the terms for ${subject.label}`}.`, reason: r.reason, put: { reviews: [r] } }]);
+}
+
+/** Closes a review with the answer the person who asked will see. */
+export function closeReview(state: State, actor: Actor, id: string, outcome: 'upheld' | 'changed', response: string, now: number): NewEvent[] {
+  need(actor, 'review.close');
+  const c = new Ctx(state, actor, now);
+  const r = state.reviews[id] ?? fail('Review not found.');
+  if (r.status !== 'open') fail('This review is already closed.');
+  if (!response.trim()) fail('Write the answer the person will see.');
+  const closed: ReviewRequest = { ...r, status: 'closed', outcome, response: response.trim(), closedBy: actor.name, closedAt: c.iso };
+  return c.withCounters([{ actor, type: 'review_closed', subject: { type: 'review', id, label: r.subject.label }, summary: `Reviewed ${r.subject.label} for ${r.raisedBy}: ${outcome === 'upheld' ? 'the decision stands' : 'the decision was changed'}.`, reason: response.trim(), put: { reviews: [closed] } }]);
+}
+
+// ---------------------------------------------------------------- duplicate members (DQ-01)
+
+/** Records a person's decision on a possible duplicate pair. Nothing is merged or removed here. */
+export function resolveDuplicate(state: State, actor: Actor, a: string, b: string, outcome: 'not_duplicate' | 'same_person', note: string, now: number): NewEvent[] {
+  need(actor, 'duplicate.resolve');
+  const c = new Ctx(state, actor, now);
+  const ma = state.members[a] ?? fail('Member not found.');
+  const mb = state.members[b] ?? fail('Member not found.');
+  if (a === b) fail('Choose two different members.');
+  if (outcome === 'not_duplicate' && !note.trim()) fail('Say how you know they are different people, for the next person who looks.');
+  const id = pairId(a, b);
+  const review = { id, a: id.split('~')[0], b: id.split('~')[1], outcome, note: note.trim(), by: actor.name, at: c.iso };
+  return c.withCounters([{
+    actor, type: 'duplicate_resolved', subject: { type: 'member', id: a, label: ma.name }, schemeId: ma.schemeId,
+    summary: outcome === 'same_person' ? `Confirmed ${ma.name} (${a}) and ${mb.name} (${b}) are the same person.` : `Marked ${ma.name} (${a}) and ${mb.name} (${b}) as different people.`,
+    reason: note.trim() || undefined, put: { duplicateReviews: [review] },
+  }]);
+}

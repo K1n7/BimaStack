@@ -1,11 +1,11 @@
 // Identifier formats, kept in one place so every screen and test agrees.
 import type { State } from './ledger';
 
-export type IdKind = 'quote' | 'policy' | 'member' | 'claim' | 'endorsement' | 'reversal' | 'approval' | 'debit' | 'credit' | 'receipt' | 'event' | 'commission';
+export type IdKind = 'quote' | 'policy' | 'member' | 'claim' | 'endorsement' | 'reversal' | 'approval' | 'debit' | 'credit' | 'receipt' | 'event' | 'commission' | 'ai' | 'review';
 
 const START: Record<IdKind, number> = {
   quote: 180, policy: 400, member: 118_000, claim: 77_000, endorsement: 400, reversal: 20,
-  approval: 5, debit: 1000, credit: 20, receipt: 4400, event: 0, commission: 0,
+  approval: 5, debit: 1000, credit: 20, receipt: 4400, event: 0, commission: 0, ai: 0, review: 0,
 };
 
 export function nextIds(state: Pick<State, 'counters'>, kind: IdKind, count = 1, opts: { at?: string; segment?: string } = {}) {
@@ -32,5 +32,7 @@ export function format(kind: IdKind, n: number, yearIso: string, segment: string
     case 'receipt': return `RCT-${yy}-${pad(n, 5)}`;
     case 'commission': return `COM-${pad(n, 6)}`;
     case 'event': return `EVT-${pad(n, 7)}`;
+    case 'ai': return `AI-${yy}-${pad(n, 5)}`;
+    case 'review': return `RVW-${yy}-${pad(n, 4)}`;
   }
 }

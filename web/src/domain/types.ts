@@ -59,6 +59,7 @@ export interface Quote {
   createdAt: string;
   approvalId?: string;     // set when the discount needs management approval
   schemeId?: string;       // set once bound
+  declarations?: QuoteDeclarations;
 }
 
 export interface CensusLine {
@@ -107,6 +108,86 @@ export interface Member {
   failsafe?: Failsafe;
   phone?: string;
   declaredConditions: string[];
+  /** UW-08: terms set for conditions declared on joining: a loading, a waiting period, an exclusion. */
+  terms?: MemberTerm[];
+}
+
+/** What can be done about a declared condition. medical and refer are for a person to resolve, never applied. */
+export type TermAction = 'standard' | 'load' | 'wait' | 'exclude' | 'medical' | 'refer';
+
+/** A decided term for one declared condition on one member. */
+export interface MemberTerm {
+  code: string;
+  name: string;
+  /** ICD-10 prefixes the term covers, so a claim for the condition can be recognised. */
+  icd10: string[];
+  action: 'standard' | 'load' | 'wait' | 'exclude';
+  loadingPct?: number;
+  /** For a waiting period: the condition is not covered before this date. */
+  until?: string;
+  /** The declaration's own words for the condition. */
+  source: string;
+  /** What the underwriting guide said, when the person chose differently. */
+  guide?: string;
+  by: string;
+  at: string;
+  aiRecordId?: string;
+}
+
+/** Conditions declared on a quote's proposal form, read and decided before the quote was priced. */
+export interface QuoteDeclarations {
+  findings: { person: string; code: string; name: string; icd10: string[]; action: MemberTerm['action']; loadingPct?: number; months?: number; source: string; guide?: string }[];
+  /** The loading the declarations add to the scheme, weighted by each person's book rate. */
+  loadingPct: number;
+  by: string;
+  at: string;
+  aiRecordId?: string;
+}
+
+/** AI-02: one suggestion from on-device AI, and what the person did with it. */
+export type AiFeature = 'census_mapping' | 'search_reading' | 'declaration_reading';
+export interface AiRecord {
+  id: string;              // AI-26-00012
+  feature: AiFeature;
+  at: string;
+  by: string;
+  role: RoleId;
+  model: string;
+  subject?: { type: string; id: string; label?: string };
+  /** What the model was shown, described: never the raw text of a declaration. */
+  input: string;
+  output: string;
+  /** shown: used to read or find, deciding nothing. pending: waiting for the person. */
+  outcome: 'shown' | 'pending' | 'accepted' | 'edited' | 'rejected';
+  outcomeBy?: string;
+  outcomeAt?: string;
+  detail?: string;
+}
+
+/** AI-03: a client's or member's request for a person to look again at a decision about them. */
+export interface ReviewRequest {
+  id: string;              // RVW-26-0003
+  subject: { type: 'claim' | 'member'; id: string; label: string };
+  raisedBy: string;
+  role: RoleId;
+  raisedAt: string;
+  reason: string;
+  status: 'open' | 'closed';
+  outcome?: 'upheld' | 'changed';
+  response?: string;
+  closedBy?: string;
+  closedAt?: string;
+}
+
+/** DQ-01: a person's decision on a possible duplicate pair of member records. */
+export interface DuplicateReview {
+  id: string;              // the pair key: both member numbers, sorted, joined with "~"
+  a: string;
+  b: string;
+  outcome: 'not_duplicate' | 'same_person';
+  note: string;
+  by: string;
+  at: string;
 }
 
 export type EndorsementType = 'member_add' | 'member_delete' | 'category_move' | 'premium_adjustment' | 'plan_change';
