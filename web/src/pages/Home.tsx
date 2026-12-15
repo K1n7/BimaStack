@@ -116,8 +116,8 @@ export function ManagementHome() {
     <div className="page">
       <PageHeader title="Home" description="Failsafe windows, reversals and approvals across the book."
         actions={<Button icon="check" onClick={() => nav('/approvals')}>Open approvals</Button>} />
-      {pending.length + approvals.length + (s.pendingConfig ? 1 : 0) > 0 ? (
-        <Callout tone="warning" title={`${pending.length + approvals.length + (s.pendingConfig ? 1 : 0)} decisions are waiting for management`} action={{ label: 'Review them', onClick: () => nav('/approvals') }}>
+      {pending.length + approvals.length + (s.pendingConfig ? 1 : 0) + (s.pendingGuide ? 1 : 0) > 0 ? (
+        <Callout tone="warning" title={`${pending.length + approvals.length + (s.pendingConfig ? 1 : 0) + (s.pendingGuide ? 1 : 0)} decisions are waiting for management`} action={{ label: 'Review them', onClick: () => nav('/approvals') }}>
           Reversals expire undecided after 48 hours. The person who raised a request cannot approve it.
         </Callout>
       ) : null}
@@ -160,10 +160,11 @@ export function ManagementHome() {
             ) : <p className="hint">No requests are waiting.</p>}
           </Panel>
           <Panel title="Other approvals">
-            {approvals.length || s.pendingConfig ? (
+            {approvals.length || s.pendingConfig || s.pendingGuide ? (
               <ul className="rail-list">
                 {approvals.map((a) => <li key={a.id}><div><Link to="/approvals">{a.kind === 'discount' ? 'Discount' : a.kind === 'renewal_discount' ? 'Renewal discount' : 'Refund'}</Link><small>{a.summary}</small></div></li>)}
                 {s.pendingConfig ? <li><div><Link to="/settings/failsafe">Failsafe windows</Link><small>Proposed by {s.pendingConfig.requestedBy}; needs a second manager.</small></div></li> : null}
+                {s.pendingGuide ? <li><div><Link to="/settings/guide">Underwriting guide</Link><small>Version {s.guide.version + 1} proposed by {s.pendingGuide.requestedBy}; needs a second manager.</small></div></li> : null}
               </ul>
             ) : <p className="hint">Nothing else is waiting.</p>}
           </Panel>

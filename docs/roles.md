@@ -12,7 +12,7 @@ Actions are defined in `web/src/domain/permissions.ts`; screens in `web/src/app/
 
 **Finance officer.** Matches receipts to debit notes, issues refunds (above KES 50,000 needs approval) and reviews commission. May request a reversal.
 
-**Management.** Approves reversals, discounts above mandate, large refunds and large claims. Proposes and approves changes to failsafe windows (two managers are needed). Sees the portfolio, the renewal pipeline and the audit log. Sees every on-device AI suggestion and what was done with it, and answers requests from members and clients for a person to review a decision.
+**Management.** Approves reversals, discounts above mandate, large refunds and large claims. Proposes and approves changes to failsafe windows and to the underwriting guide (two managers are needed for each). Sees the portfolio, the renewal pipeline and the audit log. Sees every on-device AI suggestion and what was done with it, and answers requests from members and clients for a person to review a decision.
 
 **Auditor.** Read only. Sees the audit log with filters and CSV export, the reversal log, the register at any point in time, policies, the portfolio and the AI log.
 
@@ -31,7 +31,7 @@ Actions are defined in `web/src/domain/permissions.ts`; screens in `web/src/app/
 ## Segregation of duties
 
 - No one approves their own reversal request.
-- Failsafe window changes need two different managers.
+- Failsafe window and underwriting guide changes need two different managers. Terms already set keep the guide version they were set under.
 - Intermediaries have no discount mandate.
 - Claims above the officer's authority go to management.
 - On-device AI suggests; it decides nothing. A person decides every term, claim and duplicate, and each AI suggestion is logged with what was done with it.

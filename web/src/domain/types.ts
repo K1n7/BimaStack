@@ -115,6 +115,31 @@ export interface Member {
 /** What can be done about a declared condition. medical and refer are for a person to resolve, never applied. */
 export type TermAction = 'standard' | 'load' | 'wait' | 'exclude' | 'medical' | 'refer';
 
+export interface GuideOutcome { action: TermAction; loadingPct?: number; months?: number }
+
+/** UW-08: one condition in the underwriting guide. */
+export interface GuideEntry {
+  code: string;
+  name: string;
+  /** ICD-10 prefixes: a claim whose code starts with one of these is for this condition. */
+  icd10: string[];
+  /** Words and phrases that name the condition, English and Swahili, lower case. */
+  words: string[];
+  outcome: GuideOutcome;
+  /** What applies when the declaration describes the condition as severe or recent. */
+  severe?: GuideOutcome;
+  note: string;
+}
+
+/** UW-09: the guide in force. Changed only by one manager proposing and a second approving. */
+export interface GuideConfig {
+  version: number;
+  effectiveFrom: string;
+  entries: GuideEntry[];
+  history: { version: number; from: string; requestedBy: string; approvedBy: string; reason: string; summary: string[] }[];
+}
+export interface PendingGuide { entries: GuideEntry[]; requestedBy: string; requestedAt: string; reason: string; summary: string[] }
+
 /** A decided term for one declared condition on one member. */
 export interface MemberTerm {
   code: string;
@@ -129,6 +154,8 @@ export interface MemberTerm {
   source: string;
   /** What the underwriting guide said, when the person chose differently. */
   guide?: string;
+  /** The version of the guide in force when the terms were set. */
+  guideVersion?: number;
   by: string;
   at: string;
   aiRecordId?: string;
@@ -139,6 +166,7 @@ export interface QuoteDeclarations {
   findings: { person: string; code: string; name: string; icd10: string[]; action: MemberTerm['action']; loadingPct?: number; months?: number; source: string; guide?: string }[];
   /** The loading the declarations add to the scheme, weighted by each person's book rate. */
   loadingPct: number;
+  guideVersion?: number;
   by: string;
   at: string;
   aiRecordId?: string;

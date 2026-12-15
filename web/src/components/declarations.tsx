@@ -3,11 +3,11 @@
 // missed; its suggestions are marked, checked against the text, and logged with what the person did.
 import { useEffect, useRef, useState } from 'react';
 import { Badge, Button, Callout, SelectField, TextArea, TextField } from '../ui';
-import { store, useSession } from '../app/ledger';
+import { store, useLedger, useSession } from '../app/ledger';
 import { latestAiRecord, recordAiSuggestion, resolveAiSuggestion, type DeclarationInput } from '../domain/commands';
 import {
-  GUIDE, GUIDE_BY_CODE, checkDecision, defaultDecision, outcomeText, readDeclarations, termsLoading, validateAiFindings,
-  type Decision, type Finding,
+  checkDecision, defaultDecision, guideByCode, outcomeText, readDeclarations, termsLoading, validateAiFindings,
+  type Decision, type Finding, type GuideEntry,
 } from '../domain/underwriting';
 import { RULES } from '../domain/rating';
 import { MODEL_NAME, assistantStatus, suggestFindings, type AssistantStatus } from '../lib/assist';
@@ -27,8 +27,8 @@ export interface DeclarationDraft {
 export const emptyDraft = (text = ''): DeclarationDraft => ({ text, extra: [], removed: [], decisions: {} });
 export const findingKey = (f: Pick<Finding, 'code' | 'person'>) => `${f.code}|${f.person ?? ''}`;
 
-export function draftFindings(d: DeclarationDraft, people: string[]): Finding[] {
-  const rules = readDeclarations(d.text, people);
+export function draftFindings(d: DeclarationDraft, people: string[], guide: GuideEntry[]): Finding[] {
+  const rules = readDeclarations(d.text, people, guide);
   const lower = d.text.toLowerCase();
   const extra = d.extra.filter((f) => lower.includes(f.quote.toLowerCase()) && !rules.some((r) => findingKey(r) === findingKey(f)));
   return [...rules, ...extra].filter((f) => !d.removed.includes(findingKey(f)));
@@ -36,14 +36,14 @@ export function draftFindings(d: DeclarationDraft, people: string[]): Finding[] 
 export const decisionFor = (d: DeclarationDraft, f: Finding): Decision | null => (findingKey(f) in d.decisions ? d.decisions[findingKey(f)] : defaultDecision(f));
 
 /** The draft as the rules want it: findings and a decision for each. Undefined when there is nothing declared. */
-export function draftInput(d: DeclarationDraft, people: string[]): DeclarationInput | undefined {
-  const findings = draftFindings(d, people);
+export function draftInput(d: DeclarationDraft, people: string[], guide: GuideEntry[]): DeclarationInput | undefined {
+  const findings = draftFindings(d, people, guide);
   if (!findings.length) return undefined;
   return { findings, decisions: findings.map((f) => decisionFor(d, f)), ...(d.aiRecordId ? { aiRecordId: d.aiRecordId } : {}) };
 }
 /** The first problem stopping the draft from being used, or null. */
-export function draftProblem(d: DeclarationDraft, people: string[]): string | null {
-  for (const f of draftFindings(d, people)) { const p = checkDecision(decisionFor(d, f)); if (p) return `${f.name}${f.person ? ` (${f.person})` : ''}: ${p}`; }
+export function draftProblem(d: DeclarationDraft, people: string[], guide: GuideEntry[]): string | null {
+  for (const f of draftFindings(d, people, guide)) { const p = checkDecision(decisionFor(d, f)); if (p) return `${f.name}${f.person ? ` (${f.person})` : ''}: ${p}`; }
   return null;
 }
 
@@ -51,8 +51,9 @@ export function draftProblem(d: DeclarationDraft, people: string[]): string | nu
 export function useAiOutcome() {
   const { run } = useSession();
   return (d: DeclarationDraft, people: string[]) => {
+    const guide = store.state.guide.entries;
     if (!d.aiRecordId || !store.state.aiRecords[d.aiRecordId] || store.state.aiRecords[d.aiRecordId].outcome !== 'pending') return;
-    const shown = draftFindings(d, people);
+    const shown = draftFindings(d, people, guide);
     const kept = d.extra.filter((f) => shown.some((x) => findingKey(x) === findingKey(f)));
     const changed = kept.filter((f) => findingKey(f) in d.decisions && JSON.stringify(d.decisions[findingKey(f)]) !== JSON.stringify(defaultDecision(f)));
     const outcome = !kept.length ? 'rejected' : kept.length === d.extra.length && !changed.length ? 'accepted' : 'edited';
@@ -75,11 +76,13 @@ export function DeclarationEditor({ draft, onDraft, people = [], label = 'Medica
   subject?: { type: string; id: string; label?: string }; showText?: boolean;
 }) {
   const { run, actor } = useSession();
+  const guide = useLedger().guide;
+  const byCode = guideByCode(guide.entries);
   const [ai, setAi] = useState<{ status: AssistantStatus; busy: boolean; progress: number | null; message: string }>({ status: 'unavailable', busy: false, progress: null, message: '' });
   useEffect(() => { let live = true; assistantStatus().then((status) => live && setAi((a) => ({ ...a, status }))); return () => { live = false; }; }, []);
   const file = useRef<HTMLInputElement>(null);
   const [fileMsg, setFileMsg] = useState<{ tone: 'error' | 'note'; text: string } | null>(null);
-  const findings = draftFindings(draft, people);
+  const findings = draftFindings(draft, people, guide.entries);
   const decided = findings.map((f) => decisionFor(draft, f));
   const loading = termsLoading(decided.filter((d): d is Decision => !!d && d.action === 'load').map((d) => ({ action: 'load' as const, loadingPct: d.loadingPct })));
   const set = (f: Finding, d: Decision | null) => onDraft({ ...draft, decisions: { ...draft.decisions, [findingKey(f)]: d } });
@@ -87,11 +90,11 @@ export function DeclarationEditor({ draft, onDraft, people = [], label = 'Medica
   const askAi = async () => {
     setAi((a) => ({ ...a, busy: true, progress: null, message: '' }));
     try {
-      const raw = await suggestFindings(draft.text, people, GUIDE.map((g) => ({ code: g.code, name: g.name })), findings.map((f) => ({ code: f.code, person: f.person })), (p) => setAi((a) => ({ ...a, progress: p })));
-      const extra = validateAiFindings(raw, draft.text, people, findings);
+      const raw = await suggestFindings(draft.text, people, guide.entries.map((g) => ({ code: g.code, name: g.name })), findings.map((f) => ({ code: f.code, person: f.person })), (p) => setAi((a) => ({ ...a, progress: p })));
+      const extra = validateAiFindings(raw, draft.text, people, findings, guide.entries);
       run((st, a, t) => recordAiSuggestion(st, a, {
         feature: 'declaration_reading', model: MODEL_NAME, subject,
-        input: `Declaration, ${draft.text.length.toLocaleString('en-KE')} characters, and the guide's ${GUIDE.length} conditions. The text is not kept in this log.`,
+        input: `Declaration, ${draft.text.length.toLocaleString('en-KE')} characters, and the ${guide.entries.length} conditions in guide version ${guide.version}. The text is not kept in this log.`,
         output: extra.length ? extra.map((f) => `${f.name}${f.person ? ` for ${f.person}` : ''}, from “${f.quote}”`).join('; ') : 'Nothing the word list had not already found.',
         outcome: extra.length ? 'pending' : 'shown',
       }, t), undefined, { quiet: true });
@@ -125,20 +128,20 @@ export function DeclarationEditor({ draft, onDraft, people = [], label = 'Medica
       {findings.length ? (
         <div className="findings">
           {findings.map((f, i) => {
-            const g = GUIDE_BY_CODE[f.code];
+            const g = byCode[f.code];
             const d = decided[i];
             const problem = checkDecision(d);
             return (
               <div className="finding" key={findingKey(f)}>
                 <div className="finding__head">
-                  <strong>{f.name}</strong>{g.icd10[0] ? <span className="mono muted"> {g.icd10[0]}</span> : null}
+                  <strong>{f.name}</strong>{g?.icd10[0] ? <span className="mono muted"> {g.icd10[0]}</span> : null}
                   {f.person ? <span className="muted"> · {f.person}</span> : null}
                   <Badge tone={f.by === 'assistant' ? 'info' : 'neutral'}>{f.by === 'assistant' ? 'On-device AI' : 'Word list'}</Badge>
                   {f.severe ? <Badge tone="warning">Severe or recent</Badge> : null}
                   <button type="button" className="link-button finding__remove" onClick={() => onDraft({ ...draft, removed: [...draft.removed, findingKey(f)] })}>Not a condition</button>
                 </div>
                 <p className="finding__src">From “<mark>{f.quote}</mark>”{f.line.length > f.quote.length + 3 ? <> in “{f.line.length > 140 ? f.line.slice(0, 140) + '…' : f.line}”</> : null}{f.reason ? <span className="muted"> · {f.reason}</span> : null}</p>
-                <p className="hint">Guide: <strong>{outcomeText(f.outcome)}</strong>. {g.note}</p>
+                <p className="hint">Guide (version {guide.version}): <strong>{outcomeText(f.outcome)}</strong>. {g.note} <a href="#/settings/guide" target="_blank" rel="noreferrer">See the guide</a></p>
                 <div className="finding__decide">
                   <SelectField aria-label={`Terms for ${f.name}`} placeholder="Choose terms" value={d?.action ?? ''} options={ACTIONS}
                     onChange={(e) => {

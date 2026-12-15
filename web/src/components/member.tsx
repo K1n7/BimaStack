@@ -56,7 +56,7 @@ export function MemberCover({ s, m, now, links = true, showClaims = true }: { s:
               <tr key={t.code}>
                 <td><strong>{t.name}</strong><br /><small className="muted">Declared as “{t.source}”</small></td>
                 <td>{termText(t)}{t.guide ? <><br /><small className="muted">Guide said: {t.guide.toLowerCase()}</small></> : null}</td>
-                <td className="r muted"><small>{t.by}{t.aiRecordId ? ' · read with on-device AI' : ''}</small></td>
+                <td className="r muted"><small>{t.by}{t.guideVersion ? ` · guide v${t.guideVersion}` : ''}{t.aiRecordId ? ' · read with on-device AI' : ''}</small></td>
               </tr>
             ))}
           </tbody></table>

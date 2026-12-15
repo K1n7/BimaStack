@@ -2,7 +2,7 @@
 import type { RoleId } from '../domain/types';
 
 export interface NavLink { id: string; label: string; icon: string; path: string; count?: (c: Counts) => number | undefined }
-export interface Counts { failsafe: number; reversals: number; approvals: number; renewals: number; quotes: number; claimsOpen: number; flags: number; receipts: number; requests: number; duplicates: number; reviews: number }
+export interface Counts { failsafe: number; reversals: number; approvals: number; renewals: number; quotes: number; claimsOpen: number; flags: number; receipts: number; requests: number; duplicates: number; reviews: number; guide: number }
 
 const L = (id: string, label: string, icon: string, path: string, count?: NavLink['count']): NavLink => ({ id, label, icon, path, count });
 
@@ -19,7 +19,7 @@ export const NAV: Record<RoleId, { title?: string; items: NavLink[] }[]> = {
       L('renewals', 'Renewals', 'refresh', '/renewals', (c) => c.renewals || undefined),
       L('reversals', 'Reversals', 'clock', '/reversals'),
     ] },
-    { title: 'Insight', items: [L('portfolio', 'Portfolio', 'chart', '/portfolio'), L('fraud', 'Fraud flags', 'shield', '/fraud')] },
+    { title: 'Insight', items: [L('portfolio', 'Portfolio', 'chart', '/portfolio'), L('fraud', 'Fraud flags', 'shield', '/fraud'), L('guide', 'Underwriting guide', 'hospital', '/settings/guide')] },
   ],
   claims: [
     { items: [
@@ -29,6 +29,7 @@ export const NAV: Record<RoleId, { title?: string; items: NavLink[] }[]> = {
       L('members', 'Members', 'users', '/members'),
       L('duplicates', 'Possible duplicates', 'copy', '/members/duplicates', (c) => c.duplicates || undefined),
       L('policies', 'Policies', 'policy', '/policies'),
+      L('guide', 'Underwriting guide', 'hospital', '/settings/guide'),
     ] },
   ],
   finance: [
@@ -54,7 +55,7 @@ export const NAV: Record<RoleId, { title?: string; items: NavLink[] }[]> = {
       L('duplicates', 'Possible duplicates', 'copy', '/members/duplicates', (c) => c.duplicates || undefined),
       L('audit', 'Audit log', 'terminal', '/audit'),
     ] },
-    { title: 'Settings', items: [L('ai', 'AI and reviews', 'lightbulb', '/settings/ai', (c) => c.reviews || undefined), L('settings', 'Failsafe windows', 'sliders', '/settings/failsafe')] },
+    { title: 'Settings', items: [L('ai', 'AI and reviews', 'lightbulb', '/settings/ai', (c) => c.reviews || undefined), L('guide', 'Underwriting guide', 'hospital', '/settings/guide', (c) => c.guide || undefined), L('settings', 'Failsafe windows', 'sliders', '/settings/failsafe')] },
   ],
   auditor: [
     { items: [
@@ -62,6 +63,7 @@ export const NAV: Record<RoleId, { title?: string; items: NavLink[] }[]> = {
       L('reversal-log', 'Reversal log', 'clock', '/reversals'),
       L('point-in-time', 'Point in time', 'calendar', '/audit/point-in-time'),
       L('ai', 'AI log', 'lightbulb', '/settings/ai'),
+      L('guide', 'Underwriting guide', 'hospital', '/settings/guide'),
       L('policies', 'Policies', 'policy', '/policies'),
       L('portfolio', 'Portfolio', 'chart', '/portfolio'),
     ] },

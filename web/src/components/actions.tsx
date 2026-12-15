@@ -35,13 +35,14 @@ export function AddMemberDrawer({ scheme, open, onClose, prefill, onDone }: { sc
   const annual = dob ? Math.round(annualRate(plan, relation, Math.max(0, ageAt(dob, eff))) * (1 + scheme.loadingPct / 100) * (1 - scheme.discountPct / 100)) : 0;
   const pr = dob ? proRata(annual, eff, scheme.endDate) : null;
   // UW-08: decided terms load the debit; DQ-01: warn if this person already looks to be on cover.
-  const decided = draftFindings(draft, []).map((f) => decisionFor(draft, f));
+  const guide = s.guide.entries;
+  const decided = draftFindings(draft, [], guide).map((f) => decisionFor(draft, f));
   const loading = termsLoading(decided.flatMap((d) => (d?.action === 'load' ? [{ action: 'load' as const, loadingPct: d.loadingPct }] : [])));
   const debit = pr ? Math.round(pr.amount * (1 + loading / 100)) : 0;
-  const problem = draftProblem(draft, []);
+  const problem = draftProblem(draft, [], guide);
   const lookalikes = name.trim().split(/\s+/).length >= 2 && dob ? matchesFor(s, { name, dob, sex }, todayIso()) : [];
   const save = () => {
-    if (run((st, a, now) => addMember(st, a, scheme.id, { name, sex, dob, relation, principalId: relation === 'principal' ? undefined : principalId, categoryId, effectiveDate: eff, declaration: draftInput(draft, []) }, now), 'Member added')) {
+    if (run((st, a, now) => addMember(st, a, scheme.id, { name, sex, dob, relation, principalId: relation === 'principal' ? undefined : principalId, categoryId, effectiveDate: eff, declaration: draftInput(draft, [], guide) }, now), 'Member added')) {
       aiOutcome(draft, []);
       (onDone ?? onClose)();
     }

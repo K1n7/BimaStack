@@ -157,11 +157,11 @@ export function NewQuote() {
   const [draft, setDraft] = useState<DeclarationDraft>(emptyDraft());
   const aiOutcome = useAiOutcome();
   const people = [...new Set([...(reading?.people ?? []), ...census.map((c) => c.name)])];
-  const problem = draft.text.trim() ? draftProblem(draft, people) : null;
+  const problem = draft.text.trim() ? draftProblem(draft, people, s.guide.entries) : null;
   const decl = useMemo(() => {
-    const input = draft.text.trim() && census.length && !problem ? draftInput(draft, people) : undefined;
+    const input = draft.text.trim() && census.length && !problem ? draftInput(draft, people, s.guide.entries) : undefined;
     if (!input) return undefined;
-    try { return { input, q: quoteDeclarations(input, census, plan, start, persona.name, '') }; } catch { return undefined; }
+    try { return { input, q: quoteDeclarations(input, census, plan, start, persona.name, '', s.guide) }; } catch { return undefined; }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft, census, plan, start, problem]);
   const loading = decl?.q.loadingPct ?? 0;
@@ -176,7 +176,7 @@ export function NewQuote() {
   const steps = ['Scheme details', 'Census', 'Plan and price', 'Review'];
   const canNext = [name.trim().length > 1 && !!start, census.length > 0 && !errors.length, discount >= 0 && discount <= RULES.maxDiscountPct && !problem, true][step];
   const readForm = () => {
-    const rd = readProposal(form, Object.values(s.intermediaries), new Date().getUTCFullYear());
+    const rd = readProposal(form, Object.values(s.intermediaries), new Date().getUTCFullYear(), s.guide.entries);
     setReading(rd);
     setDraft({ ...emptyDraft(form), decisions: draft.decisions });
   };

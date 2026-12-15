@@ -14,6 +14,7 @@ import { RenewalsPage, RenewalWorkbench } from './pages/Renewals';
 import { PricingPage } from './pages/Pricing';
 import { DuplicatesPage } from './pages/Duplicates';
 import { AiPage } from './pages/Ai';
+import { GuidePage } from './pages/Guide';
 import { ReversalsPage, RequestReversal } from './pages/Reversals';
 import { ApprovalsPage } from './pages/Approvals';
 import { PortfolioPage } from './pages/Portfolio';
@@ -82,6 +83,7 @@ export function App() {
             <Route path="commission" element={g(<CommissionPage />)} />
             <Route path="settings/failsafe" element={g(<FailsafeSettings />)} />
             <Route path="settings/ai" element={g(<AiPage />)} />
+            <Route path="settings/guide" element={g(<GuidePage />)} />
             <Route path="audit" element={g(<AuditPage />)} />
             <Route path="audit/point-in-time" element={g(<PointInTime />)} />
             <Route path="my-scheme" element={g(<HrScheme />)} />

@@ -3,7 +3,7 @@ import type { CommissionEntry, LedgerEvent, Put, State } from './ledger';
 import type {
   Actor, Approval, BenefitHead, CensusLine, Claim, DebitNote, Endorsement, Failsafe, FailsafeKind,
   ImpactLine, LifecycleStatus, Member, PlanCode, Quote, ReasonCode, Relation, ReversalRequest, Scheme, Segment, Sex, PricingTerms,
-  MemberTerm, QuoteDeclarations, AiRecord, AiFeature, ReviewRequest,
+  MemberTerm, QuoteDeclarations, AiRecord, AiFeature, ReviewRequest, GuideEntry,
 } from './types';
 import { format, type IdKind } from './ids';
 import { PLANS, RULES, aPct, ageAt, annualRate, checkCensus, deletionRefund, fmt, proRata, rateCensus, renewalLoading, daysBetween } from './rating';
@@ -12,7 +12,7 @@ import { CLAIMS_AUTHORITY_LIMIT, REFUND_APPROVAL_THRESHOLD, can } from './permis
 import { evaluateClaim } from './fraud';
 import { schemePremiumOf, SYSTEM } from './synthetic';
 import { schemeExperience } from './analytics';
-import { declarationsLoading, termsFrom, termsLoading, termText, type Decision, type Finding } from './underwriting';
+import { declarationsLoading, diffGuide, tidyEntry, termsFrom, termsLoading, termText, validateGuide, type Decision, type Finding } from './underwriting';
 import { pairId } from './duplicates';
 
 export type NewEvent = Omit<LedgerEvent, 'seq' | 'id' | 'at'> & { at?: string };
@@ -91,14 +91,14 @@ export interface QuoteInput {
 export interface DeclarationInput { findings: Finding[]; decisions: (Decision | null)[]; aiRecordId?: string }
 
 /** A quote's declarations as decided terms, with the scheme loading they add, weighted by book rate. */
-export function quoteDeclarations(d: DeclarationInput, census: CensusLine[], plan: PlanCode, startDate: string, by: string, at: string): QuoteDeclarations {
-  const terms = termsFrom(d.findings, d.decisions, startDate, by, at, d.aiRecordId);
+export function quoteDeclarations(d: DeclarationInput, census: CensusLine[], plan: PlanCode, startDate: string, by: string, at: string, guide?: State['guide']): QuoteDeclarations {
+  const terms = termsFrom(d.findings, d.decisions, startDate, by, at, d.aiRecordId, guide?.entries, guide?.version);
   const findings = terms.map((t, i) => ({
     person: d.findings[i].person ?? '', code: t.code, name: t.name, icd10: t.icd10, action: t.action, source: t.source,
     ...(t.loadingPct ? { loadingPct: t.loadingPct } : {}), ...(t.action === 'wait' ? { months: d.decisions[i]!.months } : {}), ...(t.guide ? { guide: t.guide } : {}),
   }));
   const rates = census.map((l) => ({ name: l.name, rate: annualRate(plan, l.relation, Math.max(0, ageAt(l.dob, startDate))) }));
-  return { findings, loadingPct: declarationsLoading(findings, rates), by, at, ...(d.aiRecordId ? { aiRecordId: d.aiRecordId } : {}) };
+  return { findings, loadingPct: declarationsLoading(findings, rates), ...(guide ? { guideVersion: guide.version } : {}), by, at, ...(d.aiRecordId ? { aiRecordId: d.aiRecordId } : {}) };
 }
 
 export function createQuote(state: State, actor: Actor, input: QuoteInput, now: number): NewEvent[] {
@@ -113,7 +113,7 @@ export function createQuote(state: State, actor: Actor, input: QuoteInput, now: 
   const segment: Segment = input.segment ?? (principals < RULES.minSmeLives ? 'Micro' : 'SME');
   let declarations: QuoteDeclarations | undefined;
   if (input.declarations?.findings.length) {
-    try { declarations = quoteDeclarations(input.declarations, input.census, input.plan, input.startDate, actor.name, c.iso); }
+    try { declarations = quoteDeclarations(input.declarations, input.census, input.plan, input.startDate, actor.name, c.iso, state.guide); }
     catch (e) { fail(e instanceof Error ? e.message : 'A declared condition needs a decision.'); }
   }
   const loadingPct = Math.round(((input.loadingPct ?? 0) + (declarations?.loadingPct ?? 0)) * 10) / 10;
@@ -391,7 +391,8 @@ export function bindQuote(state: State, actor: Actor, quoteId: string, now: numb
     const until = f.action === 'wait' && f.months ? new Date(Date.UTC(+q.startDate.slice(0, 4), +q.startDate.slice(5, 7) - 1 + f.months, +q.startDate.slice(8, 10))).toISOString().slice(0, 10) : undefined;
     m.terms = [...(m.terms ?? []), {
       code: f.code, name: f.name, icd10: f.icd10, action: f.action, ...(f.loadingPct ? { loadingPct: f.loadingPct } : {}), ...(until ? { until } : {}),
-      source: f.source, ...(f.guide ? { guide: f.guide } : {}), by: q.declarations!.by, at: q.declarations!.at, ...(q.declarations!.aiRecordId ? { aiRecordId: q.declarations!.aiRecordId } : {}),
+      source: f.source, ...(f.guide ? { guide: f.guide } : {}), ...(q.declarations!.guideVersion ? { guideVersion: q.declarations!.guideVersion } : {}),
+      by: q.declarations!.by, at: q.declarations!.at, ...(q.declarations!.aiRecordId ? { aiRecordId: q.declarations!.aiRecordId } : {}),
     }];
   }
   const premium = schemePremiumOf(scheme, members);
@@ -426,7 +427,7 @@ export function addMember(state: State, actor: Actor, schemeId: string, input: A
   // UW-08: decided terms for any conditions declared on joining. The guide proposes; a person has decided each.
   let terms: MemberTerm[] = [];
   if (input.declaration?.findings.length) {
-    try { terms = termsFrom(input.declaration.findings, input.declaration.decisions, input.effectiveDate, actor.name, c.iso, input.declaration.aiRecordId); }
+    try { terms = termsFrom(input.declaration.findings, input.declaration.decisions, input.effectiveDate, actor.name, c.iso, input.declaration.aiRecordId, state.guide.entries, state.guide.version); }
     catch (e) { fail(e instanceof Error ? e.message : 'A declared condition needs a decision.'); }
   }
   const memberLoading = termsLoading(terms);
@@ -849,6 +850,51 @@ export function decideConfig(state: State, actor: Actor, approve: boolean, now: 
     actor, type: 'failsafe_config_changed', subject: { type: 'config', id: 'failsafe', label: 'Failsafe windows' }, reason: p.reason, mandate: 'Second manager',
     summary: `Failsafe windows version ${cfg.version}, proposed by ${p.requestedBy} and approved by ${actor.name}. New records only; records already in a window keep theirs.`,
     changes: changed.map((k) => ({ field: WINDOW_LABEL[k], before: `${state.config.windows[k]} h`, after: `${p.windows[k]} h` })), patch: { config: cfg, pendingConfig: null },
+  }];
+}
+
+// ---------------------------------------------------------------- the underwriting guide (UW-09)
+
+const GUIDE_SUBJECT = { type: 'config', id: 'guide', label: 'Underwriting guide' };
+
+/** One manager proposes a new version of the guide; it waits for a second. Terms already set keep their version. */
+export function requestGuideChange(state: State, actor: Actor, entries: GuideEntry[], reason: string, now: number): NewEvent[] {
+  need(actor, 'config.request');
+  if (state.pendingGuide) fail('A change to the guide is already waiting for a second manager.');
+  if (!reason.trim()) fail('Say why the guide should change.');
+  const tidy = entries.map(tidyEntry);
+  const problem = validateGuide(tidy);
+  if (problem) fail(problem);
+  const summary = diffGuide(state.guide.entries, tidy);
+  if (!summary.length) fail('Nothing in the guide changed.');
+  return [{
+    actor, type: 'guide_change_requested', subject: GUIDE_SUBJECT, reason: reason.trim(),
+    summary: `Proposed underwriting guide version ${state.guide.version + 1}: ${summary.length} change${summary.length === 1 ? '' : 's'}.`,
+    changes: summary.map((line, i) => ({ field: `Change ${i + 1}`, before: '', after: line })),
+    patch: { pendingGuide: { entries: tidy, requestedBy: actor.name, requestedAt: new Date(now).toISOString(), reason: reason.trim(), summary } },
+  }];
+}
+
+/** A second manager approves or rejects the proposed guide. The person who proposed it may withdraw it instead. */
+export function decideGuideChange(state: State, actor: Actor, decision: 'approve' | 'reject' | 'withdraw', note: string, now: number): NewEvent[] {
+  const p = state.pendingGuide ?? fail('No change to the guide is waiting.');
+  if (decision === 'withdraw') {
+    if (p.requestedBy !== actor.name) fail('Only the manager who proposed the change can withdraw it.');
+    return [{ actor, type: 'guide_changed', subject: GUIDE_SUBJECT, summary: `Withdrew the proposed underwriting guide version ${state.guide.version + 1}.`, reason: note.trim() || undefined, patch: { pendingGuide: null } }];
+  }
+  need(actor, 'config.approve');
+  if (p.requestedBy === actor.name) fail('A second manager has to decide a change you proposed.');
+  if (decision === 'reject') {
+    if (!note.trim()) fail('Say why, so the proposer knows what to change.');
+    return [{ actor, type: 'guide_changed', subject: GUIDE_SUBJECT, summary: `Rejected the proposed underwriting guide from ${p.requestedBy}.`, reason: note.trim(), patch: { pendingGuide: null } }];
+  }
+  const today = new Date(now).toISOString().slice(0, 10);
+  const version = state.guide.version + 1;
+  const guide = { version, effectiveFrom: today, entries: p.entries, history: [...state.guide.history, { version, from: today, requestedBy: p.requestedBy, approvedBy: actor.name, reason: p.reason, summary: p.summary }] };
+  return [{
+    actor, type: 'guide_changed', subject: GUIDE_SUBJECT, reason: p.reason, mandate: 'Second manager',
+    summary: `Underwriting guide version ${version} in force, proposed by ${p.requestedBy} and approved by ${actor.name}. Terms already set keep the version they were set under.`,
+    changes: p.summary.map((line, i) => ({ field: `Change ${i + 1}`, before: '', after: line })), patch: { guide, pendingGuide: null },
   }];
 }
 

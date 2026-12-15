@@ -2,28 +2,16 @@
 // whose it is, and the exact words it came from); the guide says what each finding normally means for terms;
 // a person decides. On-device AI may suggest findings the word list missed, but each must quote the text
 // word for word and name a condition in the guide, or it is dropped. Plain TypeScript; nothing leaves the browser.
-import type { MemberTerm, QuoteDeclarations, TermAction } from './types';
+import type { GuideEntry, GuideOutcome, MemberTerm, QuoteDeclarations, TermAction } from './types';
 import { RULES } from './rating';
 import { parseDate } from './census-import';
 
-export interface GuideOutcome { action: TermAction; loadingPct?: number; months?: number }
-
-export interface GuideEntry {
-  code: string;
-  name: string;
-  /** ICD-10 prefixes: a claim whose code starts with one of these is for this condition. */
-  icd10: string[];
-  /** Words and phrases that name the condition, English and Swahili, lower case. */
-  words: string[];
-  outcome: GuideOutcome;
-  /** What applies when the declaration describes the condition as severe or recent. */
-  severe?: GuideOutcome;
-  note: string;
-}
+export type { GuideEntry, GuideOutcome };
 
 /**
- * A demo guide with synthetic terms, for illustration only. A real insurer replaces it with its own underwriting
- * manual; it is data, so screens and rules read whatever is here.
+ * The first version of the demo guide, with synthetic terms, for illustration only. The guide in force lives in
+ * the ledger (state.guide) and changes only by one manager proposing and a second approving (UW-09). The
+ * functions here take the guide to use, and default to this one.
  */
 export const GUIDE: GuideEntry[] = [
   { code: 'HTN', name: 'Hypertension', icd10: ['I10', 'I11', 'I12', 'I13', 'I15'], words: ['hypertension', 'hypertensive', 'high blood pressure', 'high bp', 'raised blood pressure', 'blood pressure', 'presha', 'shinikizo la damu', 'bp'],
@@ -57,7 +45,8 @@ export const GUIDE: GuideEntry[] = [
   { code: 'SRG', name: 'Planned surgery', icd10: [], words: ['planned surgery', 'awaiting surgery', 'scheduled for surgery', 'planned operation', 'awaiting an operation', 'booked for surgery'],
     outcome: { action: 'exclude' }, note: 'Exclude the planned procedure.' },
 ];
-export const GUIDE_BY_CODE = Object.fromEntries(GUIDE.map((g) => [g.code, g]));
+export const guideByCode = (guide: GuideEntry[]) => Object.fromEntries(guide.map((g) => [g.code, g])) as Record<string, GuideEntry>;
+export const GUIDE_BY_CODE = guideByCode(GUIDE);
 
 const SEVERE = /\b(uncontrolled|poorly controlled|not controlled|admitted|admission|hospitali[sz]ed|insulin|complications?|stroke|dialysis|amputation|frequent|recurrent|severe|recently diagnosed|last (?:month|year|6 months))\b/;
 const NEGATION = /\b(no|none|nil|not|never|denies|denied|without|negative|normal|hakuna|hana|sina|n\/a)\b/;
@@ -112,12 +101,12 @@ function negated(line: string, at: number, length: number): boolean {
  * negated mentions ("no diabetes", "Asthma: No") are skipped, and severity words on the same line choose the
  * guide's severe outcome.
  */
-export function readDeclarations(text: string, people: string[] = []): Finding[] {
+export function readDeclarations(text: string, people: string[] = [], guide: GuideEntry[] = GUIDE): Finding[] {
   const found: (Finding & { pos: number })[] = [];
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   let lineNo = 0;
   // Longest phrases first, so "type 2 diabetes" wins over "diabetes" and "high blood pressure" over "blood pressure".
-  const phrases = GUIDE.flatMap((g) => g.words.map((w) => ({ g, w }))).sort((a, b) => b.w.length - a.w.length);
+  const phrases = guide.flatMap((g) => g.words.map((w) => ({ g, w: w.toLowerCase().trim() }))).filter((x) => x.w.length > 1).sort((a, b) => b.w.length - a.w.length);
   for (const line of lines) {
     lineNo++;
     const lower = norm(line);
@@ -153,13 +142,14 @@ export function readDeclarations(text: string, people: string[] = []): Finding[]
  * Checks on-device AI findings before they are shown. Each must name a condition in the guide and quote the
  * declaration word for word; a person, if given, must be one of those listed. Anything else is dropped.
  */
-export function validateAiFindings(raw: unknown, text: string, people: string[], already: Finding[]): Finding[] {
+export function validateAiFindings(raw: unknown, text: string, people: string[], already: Finding[], guide: GuideEntry[] = GUIDE): Finding[] {
+  const byCode = guideByCode(guide);
   const list = (raw as { findings?: unknown })?.findings;
   if (!Array.isArray(list)) return [];
   const lower = norm(text);
   const out: Finding[] = [];
   for (const x of list as Record<string, unknown>[]) {
-    const g = GUIDE_BY_CODE[String(x?.code ?? '')];
+    const g = byCode[String(x?.code ?? '')];
     const quote = String(x?.quote ?? '').trim();
     if (!g || quote.length < 3 || quote.length > 120) continue;
     const at = lower.indexOf(norm(quote));
@@ -204,17 +194,19 @@ const addMonths = (iso: string, months: number) => {
 };
 
 /** Turns decided findings into a member's terms. Throws when a decision is missing or outside the rules. */
-export function termsFrom(findings: Finding[], decisions: (Decision | null)[], entryDate: string, by: string, at: string, aiRecordId?: string): MemberTerm[] {
+export function termsFrom(findings: Finding[], decisions: (Decision | null)[], entryDate: string, by: string, at: string, aiRecordId?: string, guide: GuideEntry[] = GUIDE, guideVersion?: number): MemberTerm[] {
+  const byCode = guideByCode(guide);
   return findings.map((f, i) => {
     const d = decisions[i];
     const problem = checkDecision(d);
     if (problem) throw new Error(`${f.name}: ${problem}`);
-    const g = GUIDE_BY_CODE[f.code];
+    const g = byCode[f.code];
+    if (!g) throw new Error(`${f.name} is no longer in the underwriting guide. Read the declaration again.`);
     return {
       code: f.code, name: f.name, icd10: g.icd10, action: d!.action,
       ...(d!.action === 'load' ? { loadingPct: d!.loadingPct } : {}),
       ...(d!.action === 'wait' ? { until: addMonths(entryDate, d!.months!) } : {}),
-      source: f.quote, ...(sameAsGuide(f, d!) ? {} : { guide: outcomeText(f.outcome) }),
+      source: f.quote, ...(sameAsGuide(f, d!) ? {} : { guide: outcomeText(f.outcome) }), ...(guideVersion ? { guideVersion } : {}),
       by, at, ...(f.by === 'assistant' && aiRecordId ? { aiRecordId } : {}),
     };
   });
@@ -290,7 +282,7 @@ const LABELS: [keyof Omit<ProposalReading, 'people' | 'findings'>, RegExp][] = [
  * Only values that match the quote's own choices are taken (an industry or county it offers, an intermediary
  * the book knows); each keeps the words it came from.
  */
-export function readProposal(text: string, intermediaries: { id: string; name: string }[], refYear: number): ProposalReading {
+export function readProposal(text: string, intermediaries: { id: string; name: string }[], refYear: number, guide: GuideEntry[] = GUIDE): ProposalReading {
   const reading: ProposalReading = { people: [], findings: [] };
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   for (const line of lines) {
@@ -319,11 +311,92 @@ export function readProposal(text: string, intermediaries: { id: string; name: s
     if (!m) continue;
     const name = m[1].trim();
     if (LABELS.some(([, re]) => re.test(norm(name)))) continue;
-    if (GUIDE.some((g) => g.words.some((w) => norm(name).includes(w)))) continue;
+    if (guide.some((g) => g.words.some((w) => norm(name).includes(w)))) continue;
     if (/^(Medical|Declaration|Declarations|Members|Staff|Section|Name|Signature|Date|Company|Proposal|Health|Conditions?|Details|Total|Yes|No)\b/.test(name)) continue;
     people.add(name);
   }
   reading.people = [...people];
-  reading.findings = readDeclarations(text, reading.people);
+  reading.findings = readDeclarations(text, reading.people, guide);
   return reading;
+}
+
+// ---------------------------------------------------------------- changing the guide (UW-09)
+
+const ACTIONS: TermAction[] = ['standard', 'load', 'wait', 'exclude', 'medical', 'refer'];
+
+function outcomeProblem(o: GuideOutcome | undefined, label: string): string | null {
+  if (!o) return null;
+  if (!ACTIONS.includes(o.action)) return `${label}: choose what the guide says to do.`;
+  if (o.action === 'load' && !(Number.isFinite(o.loadingPct) && o.loadingPct! >= 1 && o.loadingPct! <= RULES.maxLoadingPct)) return `${label}: a loading must be 1 to ${RULES.maxLoadingPct}%.`;
+  if (o.action === 'wait' && !(Number.isInteger(o.months) && o.months! >= 1 && o.months! <= 24)) return `${label}: a waiting period must be 1 to 24 months.`;
+  return null;
+}
+
+/**
+ * The first problem with a proposed guide, or null. Each condition needs a unique code, a name, at least one
+ * word to find it by, terms inside the rule book and a note; no word may name two conditions, and ICD-10
+ * prefixes must look like codes.
+ */
+export function validateGuide(entries: GuideEntry[]): string | null {
+  if (!entries.length) return 'The guide needs at least one condition.';
+  const codes = new Set<string>();
+  const owner = new Map<string, string>();
+  for (const e of entries) {
+    const who = e.name.trim() || e.code || 'A condition';
+    if (!/^[A-Z][A-Z0-9]{1,5}$/.test(e.code)) return `${who}: the code must be 2 to 6 capital letters or digits, starting with a letter.`;
+    if (codes.has(e.code)) return `The code ${e.code} is used twice.`;
+    codes.add(e.code);
+    if (!e.name.trim()) return `${e.code}: give the condition a name.`;
+    if (e.name.length > 60) return `${who}: keep the name under 60 characters.`;
+    const words = e.words.map((w) => w.trim().toLowerCase()).filter(Boolean);
+    if (!words.length) return `${who}: add at least one word or phrase that names it.`;
+    for (const w of words) {
+      if (w.length < 2) return `${who}: “${w}” is too short to look for.`;
+      const other = owner.get(w);
+      if (other && other !== e.code) return `“${w}” names both ${entries.find((x) => x.code === other)?.name} and ${e.name}. Give each word to one condition.`;
+      owner.set(w, e.code);
+    }
+    for (const c of e.icd10) if (!/^[A-Z](\d{1,2}(\.\d{1,2})?)?$/.test(c)) return `${who}: “${c}” is not an ICD-10 code or prefix, such as I10 or E11.`;
+    const p = outcomeProblem(e.outcome, `${who}, standard terms`) ?? outcomeProblem(e.severe, `${who}, severe or recent`);
+    if (p) return p;
+    if (!e.note.trim()) return `${who}: add a note explaining the terms, for the underwriter reading it.`;
+  }
+  return null;
+}
+
+/** A guide entry cleaned for saving: trimmed, words lower case and unique, codes upper case. */
+export function tidyEntry(e: GuideEntry): GuideEntry {
+  const tidyOutcome = (o: GuideOutcome): GuideOutcome => ({ action: o.action, ...(o.action === 'load' ? { loadingPct: Number(o.loadingPct) } : {}), ...(o.action === 'wait' ? { months: Number(o.months) } : {}) });
+  return {
+    code: e.code.trim().toUpperCase(), name: e.name.trim(),
+    icd10: [...new Set(e.icd10.map((c) => c.trim().toUpperCase()).filter(Boolean))],
+    words: [...new Set(e.words.map((w) => w.trim().toLowerCase()).filter(Boolean))],
+    outcome: tidyOutcome(e.outcome), ...(e.severe ? { severe: tidyOutcome(e.severe) } : {}), note: e.note.trim(),
+  };
+}
+
+const sameOutcome = (a?: GuideOutcome, b?: GuideOutcome) => (a?.action ?? '') === (b?.action ?? '') && (a?.loadingPct ?? 0) === (b?.loadingPct ?? 0) && (a?.months ?? 0) === (b?.months ?? 0);
+const listDiff = (a: string[], b: string[]) => ({ added: b.filter((x) => !a.includes(x)), removed: a.filter((x) => !b.includes(x)) });
+
+/** What a proposed guide changes, one line per change, in words a manager can approve. */
+export function diffGuide(before: GuideEntry[], after: GuideEntry[]): string[] {
+  const out: string[] = [];
+  const old = guideByCode(before);
+  for (const e of after) {
+    const o = old[e.code];
+    if (!o) { out.push(`Adds ${e.name} (${e.code}): ${outcomeText(e.outcome).toLowerCase()}${e.severe ? `; if severe or recent, ${outcomeText(e.severe).toLowerCase()}` : ''}.`); continue; }
+    const parts: string[] = [];
+    if (o.name !== e.name) parts.push(`renamed from ${o.name}`);
+    if (!sameOutcome(o.outcome, e.outcome)) parts.push(`standard terms ${outcomeText(o.outcome).toLowerCase()} → ${outcomeText(e.outcome).toLowerCase()}`);
+    if (!sameOutcome(o.severe, e.severe)) parts.push(`severe or recent ${o.severe ? outcomeText(o.severe).toLowerCase() : 'same as standard'} → ${e.severe ? outcomeText(e.severe).toLowerCase() : 'same as standard'}`);
+    const w = listDiff(o.words, e.words);
+    if (w.added.length) parts.push(`also found by ${w.added.map((x) => `“${x}”`).join(', ')}`);
+    if (w.removed.length) parts.push(`no longer found by ${w.removed.map((x) => `“${x}”`).join(', ')}`);
+    const c = listDiff(o.icd10, e.icd10);
+    if (c.added.length || c.removed.length) parts.push(`ICD-10 ${[...c.added.map((x) => `+${x}`), ...c.removed.map((x) => `−${x}`)].join(' ')}`);
+    if (o.note !== e.note) parts.push('note reworded');
+    if (parts.length) out.push(`${e.name} (${e.code}): ${parts.join('; ')}.`);
+  }
+  for (const o of before) if (!after.some((e) => e.code === o.code)) out.push(`Removes ${o.name} (${o.code}).`);
+  return out;
 }

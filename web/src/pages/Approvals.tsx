@@ -28,7 +28,7 @@ export function ApprovalsPage() {
     .sort((a, b) => b.at.localeCompare(a.at));
   const abuse = reversalAbuse(s, now);
   function label(r: ReversalRequest) { return r.target.type === 'scheme' ? s.schemes[r.target.id].name : `${r.target.id} on ${s.schemes[r.schemeId].name}`; }
-  const total = revs.length + apps.length + (s.pendingConfig ? 1 : 0);
+  const total = revs.length + apps.length + (s.pendingConfig ? 1 : 0) + (s.pendingGuide ? 1 : 0);
   const confirm = () => {
     if (!decide) return;
     const ok = decide.kind === 'reversal'
@@ -68,6 +68,13 @@ export function ApprovalsPage() {
                     { key: 'a', header: 'Amount', align: 'right', render: (a) => a.amount ? <span className="num">{kes(a.amount)}</span> : <span className="muted">At renewal</span> },
                     { key: 'x', header: '', align: 'right', render: (a) => <ApprovalActions approval={a} /> },
                   ]} />
+              </Panel>
+            ) : null}
+            {s.pendingGuide ? (
+              <Panel title={`Underwriting guide version ${s.guide.version + 1}`} description={`Proposed by ${s.pendingGuide.requestedBy} ${ago(s.pendingGuide.requestedAt, now)}: “${s.pendingGuide.reason}”`}
+                actions={<Button variant="secondary" onClick={() => { location.hash = '#/settings/guide'; }}>{s.pendingGuide.requestedBy === actor.name ? 'Open the guide' : 'Review and decide'}</Button>}>
+                <ul className="signal-list">{s.pendingGuide.summary.map((l) => <li key={l}>{l}</li>)}</ul>
+                {s.pendingGuide.requestedBy === actor.name ? <Callout tone="info">You proposed this change, so a second manager has to approve it.</Callout> : null}
               </Panel>
             ) : null}
             {s.pendingConfig ? (

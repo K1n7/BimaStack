@@ -9,6 +9,7 @@ import { annualRate, ageAt, rateCensus, fmt } from './rating';
 import { evaluateClaim } from './fraud';
 import { format } from './ids';
 import { DEFAULT_WINDOWS } from './failsafe';
+import { GUIDE } from './underwriting';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -471,6 +472,7 @@ export function seed(seedValue = 20261210, anchorMs = Date.now()): Seeded {
   const genesis: State = {
     quotes, schemes, members, endorsements, reversals, approvals, claims, notes, receipts, intermediaries, providers,
     aiRecords, reviews, duplicateReviews: {},
+    guide: { version: 1, effectiveFrom: date(anchorMs - 200 * DAY), entries: GUIDE, history: [{ version: 1, from: date(anchorMs - 200 * DAY), requestedBy: 'David Mutua', approvedBy: 'Mercy Wafula', reason: 'First version: the demo guide, with synthetic terms.', summary: [`${GUIDE.length} conditions.`] }] },
     config: { windows: { ...DEFAULT_WINDOWS }, effectiveFrom: date(anchorMs - 200 * DAY), version: 1 },
     counters: { ...counters, event: history.length }, commission,
   };

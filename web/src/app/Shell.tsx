@@ -25,7 +25,7 @@ export function Shell() {
   const counts = useMemo<Counts>(() => ({
     failsafe: Object.values(s.schemes).filter((x) => x.status === 'failsafe').length,
     reversals: Object.values(s.reversals).filter((r) => r.status === 'pending').length,
-    approvals: Object.values(s.approvals).filter((a) => a.status === 'pending' && a.kind !== 'member_request').length + (s.pendingConfig ? 1 : 0),
+    approvals: Object.values(s.approvals).filter((a) => a.status === 'pending' && a.kind !== 'member_request').length + (s.pendingConfig ? 1 : 0) + (s.pendingGuide ? 1 : 0),
     renewals: Object.values(s.schemes).filter((x) => displayStatus(x, now) === 'renewal' && (role !== 'intermediary' || x.intermediaryId === persona.scope)).length,
     quotes: Object.values(s.quotes).filter((x) => x.status === 'pending').length,
     claimsOpen: Object.values(s.claims).filter((c) => ['received', 'in_review', 'investigation'].includes(c.status)).length,
@@ -34,6 +34,7 @@ export function Shell() {
     requests: Object.values(s.approvals).filter((a) => a.kind === 'member_request' && a.status === 'pending').length,
     duplicates: ['underwriter', 'claims', 'management'].includes(role) ? findDuplicates(s, new Date(now).toISOString().slice(0, 10)).length : 0,
     reviews: Object.values(s.reviews).filter((r) => r.status === 'open').length,
+    guide: s.pendingGuide ? 1 : 0,
   }), [s, now, role, persona.scope]);
 
   const sections = NAV[role].map((sec) => ({
