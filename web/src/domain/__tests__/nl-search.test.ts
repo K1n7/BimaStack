@@ -1,6 +1,6 @@
 import { describe as group, expect, it } from 'vitest';
 import { LedgerStore } from '../store';
-import { describe, parseQuestion, runSearch, validateQuery } from '../nl-search';
+import { blankFilter, choices, decodeFilters, describe, encodeFilters, fieldKind, isBlank, parseQuestion, runSearch, validateQuery, valuesOf, withValues, type Filter } from '../nl-search';
 import { earlyWarning } from '../analytics';
 import { ageAt } from '../rating';
 
@@ -132,5 +132,69 @@ group("checking the assistant's reading", () => {
     ]);
     expect(validateQuery({ entity: 'policies', filters: [] }, s)).toBeNull();
     expect(validateQuery({ entity: 'schemes', filters: [{ field: 'lossRatio', op: 'gt', value: 80 }] }, s)!.filters[0].value).toBe(0.8);
+  });
+});
+
+group('editing filters by hand', () => {
+  const underwriters = [...new Set(Object.values(s.schemes).map((x) => x.underwriter))].sort();
+  const [a, b] = underwriters;
+  const schemesOf = (...names: string[]) => Object.values(s.schemes).filter((x) => names.includes(x.underwriter)).map((x) => x.id);
+
+  it('offers the book\'s own values to tick, and knows how each field is edited', () => {
+    expect(choices('underwriter', 'schemes', s).map((c) => c.value)).toEqual(underwriters);
+    expect(choices('intermediary', 'schemes', s).find((c) => c.value === 'INT-000')?.label).toBeTruthy();
+    expect(choices('status', 'claims', s).map((c) => c.value)).toContain('investigation');
+    expect(fieldKind('underwriter', 'schemes')).toBe('many');
+    expect(fieldKind('status', 'members')).toBe('one');
+    expect(fieldKind('lossRatio', 'schemes')).toBe('range');
+    expect(fieldKind('renewal', 'schemes')).toBe('dates');
+  });
+
+  it('swaps one underwriter for another, and matches any of several ticked', () => {
+    const only = (f: Filter) => runSearch(s, { entity: 'schemes', filters: [f] }, NOW).rows.map((r) => r.id).sort();
+    const mine = ask(`schemes by ${a}`).filters.find((f) => f.field === 'underwriter')!;
+    expect(only(mine).length).toBeGreaterThan(0);
+    expect(only(mine).every((id) => schemesOf(a).includes(id))).toBe(true);
+    const swapped = withValues(mine, [b]);
+    expect(only(swapped).every((id) => s.schemes[id].underwriter === b)).toBe(true);
+    expect(only(swapped).length).toBeGreaterThan(0);
+    const both = withValues(mine, [a, b]);
+    expect(only(both).length).toBe(only(mine).length + only(swapped).length);
+    expect(describe(both, s, 'schemes')).toEqual({ label: 'Underwriter', value: `${a} or ${b}` });
+  });
+
+  it('ignores a filter with nothing ticked yet, and says so on the chip', () => {
+    const draft: Filter = { field: 'county', op: 'is', value: '' };
+    expect(isBlank(draft, 'schemes')).toBe(true);
+    expect(runSearch(s, { entity: 'schemes', filters: [draft] }, NOW).total).toBe(runSearch(s, { entity: 'schemes', filters: [] }, NOW).total);
+    expect(describe(draft, s, 'schemes').value).toBe('any');
+  });
+
+  it('reads "dependants" as spouses and children, so both can be unticked one at a time', () => {
+    const f: Filter = { field: 'relation', op: 'is', value: 'dependant' };
+    expect(valuesOf(f)).toEqual(['spouse', 'child']);
+    const kids = runSearch(s, { entity: 'members', filters: [withValues(f, ['child'])] }, NOW);
+    expect(kids.entity === 'members' && kids.rows.length > 0 && kids.rows.every((r) => r.relation === 'child')).toBe(true);
+  });
+
+  it('starts a hand-added filter somewhere sensible', () => {
+    expect(blankFilter('renewal', 'schemes', s, NOW)).toEqual({ field: 'renewal', op: 'between', value: '2026-12-12', value2: '2027-02-10' });
+    expect(blankFilter('lossRatio', 'schemes', s, NOW)).toMatchObject({ op: 'gt', value: 0.65 });
+    expect(blankFilter('underwriter', 'schemes', s, NOW)).toEqual({ field: 'underwriter', op: 'is', value: '' });
+    expect(blankFilter('risk', 'claims', s, NOW)).toEqual({ field: 'risk', op: 'is', value: 'flagged' });
+  });
+
+  it('carries edited filters in the address bar and checks them on the way back in', () => {
+    const filters: Filter[] = [
+      { field: 'underwriter', op: 'is', value: `${a}|${b}` }, { field: 'lossRatio', op: 'between', value: 0.5, value2: 0.9 },
+      { field: 'county', op: 'is', value: '' },
+    ];
+    expect(decodeFilters(encodeFilters(filters), 'schemes', s)).toEqual(filters);
+    // Tampered values are dropped, not trusted: an unknown underwriter, a field schemes do not have, a bad date.
+    const bad = JSON.stringify([['underwriter', 'is', `${a}|Mallory`], ['provider', 'is', 'PRV-001'], ['renewal', 'between', '2027-01-01', 'soon']]);
+    expect(decodeFilters(bad, 'schemes', s)).toEqual([{ field: 'underwriter', op: 'is', value: a }]);
+    expect(decodeFilters('not json', 'schemes', s)).toBeNull();
+    // The assistant may not leave a filter empty; only a person editing may, for a moment.
+    expect(validateQuery({ entity: 'schemes', filters: [{ field: 'county', op: 'is', value: '' }] }, s)!.filters).toEqual([]);
   });
 });

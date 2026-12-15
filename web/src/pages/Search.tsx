@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Badge, Button, Callout, DataTable, EmptyState, FilterChip, PageHeader, Panel } from '../ui';
+import { Badge, Button, Callout, DataTable, EmptyState, PageHeader, Panel } from '../ui';
 import { useLedger, useNow, useSession } from '../app/ledger';
 import { allowed } from '../app/nav';
 import { ClaimBadge, RecordChip, SchemeChip } from '../components/common';
 import { useParam, matches } from '../lib/hooks';
 import { date, kes, pct } from '../lib/format';
-import { describe, parseQuestion, runSearch, validateQuery, vocabulary, type Entity, type ParsedQuery, type SearchResult } from '../domain/nl-search';
+import { decodeFilters, encodeFilters, parseQuestion, runSearch, validateQuery, vocabulary, type Entity, type Filter, type ParsedQuery, type SearchResult } from '../domain/nl-search';
+import { FilterBar } from '../components/search-filters';
 import { assistantStatus, suggestQuery, type AssistantStatus } from '../lib/assist';
 import { benefitLabel } from '../domain/rating';
 
@@ -23,7 +24,8 @@ const EXAMPLES: [Entity, string][] = [
 
 /**
  * One box for policies, members, claims and quotes. A name or ID finds records as before; a question such as
- * "SME schemes renewing next month above 70%" is read into filters the person can see and remove (AN-08).
+ * "SME schemes renewing next month above 70%" is read into filters the person can see and change: tick or untick
+ * values, set ranges and dates, add or remove filters (AN-08). Edited filters live in the address bar.
  * Results respect what the role may open.
  */
 export function SearchPage() {
@@ -37,18 +39,21 @@ export function SearchPage() {
   const vocab = useMemo(() => vocabulary(s), [s]);
   const parsed = useMemo(() => (t.length < 2 ? null : parseQuestion(t, s, now, persona.role === 'underwriter' ? persona.name : undefined, vocab)), [t, s, now, persona, vocab]);
   const [byAi, setByAi] = useState<ParsedQuery | null>(null);
-  const [removed, setRemoved] = useState<number[]>([]);
+  const [edited, setEdited] = useParam('f');
   const [ai, setAi] = useState<{ status: AssistantStatus; busy: boolean; progress: number | null; message: string }>({ status: 'unavailable', busy: false, progress: null, message: '' });
   useEffect(() => { let live = true; assistantStatus().then((status) => live && setAi((a) => ({ ...a, status }))); return () => { live = false; }; }, []);
-  useEffect(() => { setByAi(null); setRemoved([]); setAi((a) => ({ ...a, busy: false, progress: null, message: '' })); }, [t]);
+  useEffect(() => { setByAi(null); setAi((a) => ({ ...a, busy: false, progress: null, message: '' })); }, [t]);
 
   const reading = byAi ?? parsed;
-  const question = !!reading && (!!byAi || reading.filters.some((f) => f.field !== 'text'));
-  const filters = reading ? reading.filters.filter((_, i) => !removed.includes(i)) : [];
+  // Filters the person has changed by hand win over the reading of the question, once checked.
+  const handFilters = useMemo(() => (reading && edited ? decodeFilters(edited, reading.entity, s, vocab) : null), [reading, edited, s, vocab]);
+  const question = !!reading && (!!byAi || !!handFilters || reading.filters.some((f) => f.field !== 'text'));
+  const filters = handFilters ?? reading?.filters ?? [];
+  const setFilters = (next: Filter[]) => setEdited(encodeFilters(next));
   const permitted = reading ? may(ENTITY_PATH[reading.entity]) : false;
   const result = useMemo<SearchResult | null>(() => (question && reading && permitted ? runSearch(s, { entity: reading.entity, filters }, now) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [question, reading, permitted, s, now, removed]);
+    [question, reading, permitted, s, now, edited]);
 
   const askAi = async () => {
     setAi((a) => ({ ...a, busy: true, progress: null, message: '' }));
@@ -58,7 +63,7 @@ export function SearchPage() {
         intermediaries: vocab.intermediaries.map((x) => x.name), providers: vocab.providers.map((x) => x.name), schemes: vocab.schemes.map((x) => x.name),
       }, new Date(now).toISOString().slice(0, 10), (p) => setAi((a) => ({ ...a, progress: p })));
       const v = validateQuery(raw, s, vocab);
-      if (v && v.filters.length) { setByAi(v); setRemoved([]); setAi((a) => ({ ...a, busy: false, status: 'available', message: '' })); }
+      if (v && v.filters.length) { setByAi(v); setEdited(''); setAi((a) => ({ ...a, busy: false, status: 'available', message: '' })); }
       else setAi((a) => ({ ...a, busy: false, status: 'available', message: 'On-device AI could not read this question either. Try one of the examples below.' }));
     } catch {
       setAi((a) => ({ ...a, busy: false, message: 'On-device AI is not available right now.' }));
@@ -78,7 +83,7 @@ export function SearchPage() {
 
   return (
     <div className={`page ${question ? '' : 'page--narrow'}`}>
-      <PageHeader title={t ? `Results for “${t}”` : 'Search'} description="Find a policy, member, claim or quote by name or number, or ask a question in plain words." />
+      <PageHeader title={t ? `Results for “${t}”` : 'Search'} description={question ? 'Click a filter to change it: tick or untick values, set a range, or add another filter.' : 'Find a policy, member, claim or quote by name or number, or ask a question in plain words.'} />
 
       {t.length < 2 ? <Examples may={may} go={(x) => nav(`/search?q=${encodeURIComponent(x)}`)} /> : null}
 
@@ -87,12 +92,9 @@ export function SearchPage() {
           <div className="nl-reading__chips">
             <span className="nl-reading__label">Looking for</span>
             <Badge tone="neutral">{ENTITY_WORD[reading.entity][1]}</Badge>
-            {reading.filters.map((f, i) => {
-              if (removed.includes(i)) return null;
-              const d = describe(f, s, reading.entity);
-              return <FilterChip key={i} label={d.label} value={d.value} onClear={() => setRemoved([...removed, i])} />;
-            })}
+            <FilterBar entity={reading.entity} filters={filters} onChange={setFilters} />
             {reading.by === 'assistant' ? <Badge tone="info">Read by on-device AI · check the filters</Badge> : null}
+            {handFilters ? <button type="button" className="link-button nl-reading__reset" onClick={() => setEdited('')}>Back to how the question was read</button> : null}
           </div>
           {unknown.length && !byAi ? <p className="hint">Not used: “{unknown.join(' ')}”. {ai.status === 'unavailable' ? 'Remove a filter or rephrase if the results are not what you meant.' : ''}</p> : null}
         </div>
@@ -109,7 +111,7 @@ export function SearchPage() {
       {question && reading && !permitted ? (
         <Callout tone="info" title={`Your role cannot search ${ENTITY_WORD[reading.entity][1]}`}>Ask about something your role can open, or use a policy or claim number.</Callout>
       ) : null}
-      {result ? results(result, removed.length > 0) : null}
+      {result ? results(result, !!handFilters) : null}
 
       {none ? <>
         <EmptyState icon="search" title="Nothing matches" description={unknown.length ? `No record has “${unknown.join(' ')}” in its name or number, and the question could not be read. Try a number, part of a name, or a question like those below.` : 'Try a policy number, a member number, part of a name, or a question like those below.'} />
@@ -125,7 +127,7 @@ export function SearchPage() {
   function results(result: SearchResult, filtered: boolean) {
     const [one, many] = ENTITY_WORD[result.entity];
     const title = `${result.total.toLocaleString('en-KE')} ${result.total === 1 ? one : many}${result.total > result.rows.length ? `, showing the first ${result.rows.length}` : ''}`;
-    const empty = filtered ? 'Nothing matches the remaining filters.' : 'Nothing in the book matches all of these filters. Remove one to widen the search.';
+    const empty = filtered ? 'Nothing matches these filters. Untick a value or remove a filter to widen the search.' : 'Nothing in the book matches all of these filters. Open one to change it, or remove it to widen the search.';
     if (result.entity === 'schemes') return (
       <Panel title={title} flush>
         <DataTable rows={result.rows} rowKey={(r) => r.id} onRowClick={(r) => nav(`/policies/${r.id}`)} empty={empty}
@@ -173,7 +175,7 @@ export function SearchPage() {
 function Examples({ may, go }: { may: (p: string) => boolean; go: (q: string) => void }) {
   const list = EXAMPLES.filter(([e]) => may(ENTITY_PATH[e]));
   return (
-    <Panel title="Ask in plain words" description="Type a name or number to find a record, or a question like these. You will see how it was read, and can remove any part.">
+    <Panel title="Ask in plain words" description="Type a name or number to find a record, or a question like these. You will see how it was read as filters, and can change any of them.">
       <ul className="nl-examples">{list.map(([, x]) => <li key={x}><button className="link-button" onClick={() => go(x)}>{x}</button></li>)}</ul>
     </Panel>
   );

@@ -5,7 +5,7 @@
 // one before use. Plain TypeScript; the question never leaves the browser.
 import type { State } from './ledger';
 import type { BenefitHead, Claim, ClaimStatus, LifecycleStatus, Relation, Sex } from './types';
-import { RULES, ageAt } from './rating';
+import { RULES, ageAt, benefitLabel } from './rating';
 import { bookRates, daysToExpiry, displayStatus, onCover, schemeExperience, schemeOutlook } from './analytics';
 import { LARGE_CLAIM, scoreBand } from './fraud';
 
@@ -36,6 +36,103 @@ export const FIELDS: Record<Entity, FilterField[]> = {
   claims: ['segment', 'county', 'intermediary', 'provider', 'scheme', 'status', 'amount', 'serviceDate', 'benefit', 'risk', 'text'],
   members: ['segment', 'county', 'industry', 'intermediary', 'scheme', 'status', 'age', 'relation', 'sex', 'text'],
 };
+
+// ---------------------------------------------------------------- editing filters by hand
+
+/**
+ * How a person edits each field: tick any of several values ('many', matched as OR), pick one ('one'),
+ * set a number range, set a date range, or type text.
+ */
+export type FieldKind = 'many' | 'one' | 'range' | 'dates' | 'text';
+export function fieldKind(field: FilterField, entity: Entity): FieldKind {
+  switch (field) {
+    case 'lossRatio': case 'amount': case 'premium': case 'lives': case 'age': return 'range';
+    case 'renewal': case 'serviceDate': return 'dates';
+    case 'text': return 'text';
+    case 'risk': case 'outlook': return 'one';
+    case 'status': return entity === 'members' ? 'one' : 'many';
+    default: return 'many';
+  }
+}
+
+const LABELS: Record<FilterField, string> = {
+  segment: 'Segment', county: 'County', industry: 'Industry', intermediary: 'Intermediary', underwriter: 'Underwriter',
+  provider: 'Provider', scheme: 'Scheme', status: 'Status', lossRatio: 'Loss ratio', renewal: 'Renews', amount: 'Billed',
+  premium: 'Annual premium', lives: 'Lives', serviceDate: 'Treated', benefit: 'Benefit', risk: 'Fraud score', outlook: 'Early warning',
+  age: 'Age', relation: 'Relationship', sex: 'Sex', text: 'Name contains',
+};
+export const fieldLabel = (field: FilterField, entity: Entity) => (field === 'county' && entity === 'claims' ? 'Provider county' : LABELS[field]);
+
+export interface Choice { value: string; label: string }
+const SCHEME_STATUS_CHOICES: Choice[] = [
+  { value: 'live', label: 'Live' }, { value: 'renewal', label: 'Renewal due' }, { value: 'failsafe', label: 'In failsafe' },
+  { value: 'lapsed', label: 'Lapsed' }, { value: 'expired', label: 'Expired' }, { value: 'cancelled', label: 'Cancelled' },
+  { value: 'suspended', label: 'Suspended' }, { value: 'reversed', label: 'Reversed' },
+];
+const CLAIM_STATUS_CHOICES: Choice[] = [
+  { value: 'received', label: 'Received' }, { value: 'in_review', label: 'In review' }, { value: 'investigation', label: 'Under investigation' },
+  { value: 'approved', label: 'Approved' }, { value: 'partial', label: 'Partly approved' }, { value: 'declined', label: 'Declined' }, { value: 'paid', label: 'Paid' },
+];
+const byLabel = (a: Choice, b: Choice) => a.label.localeCompare(b.label);
+const plain = (list: string[]) => [...new Set(list)].map((v) => ({ value: v, label: v })).sort(byLabel);
+
+/** The values a person can tick or pick for a field, taken from the book itself. Empty for ranges, dates and text. */
+export function choices(field: FilterField, entity: Entity, state: State): Choice[] {
+  const schemes = Object.values(state.schemes);
+  switch (field) {
+    case 'segment': return [{ value: 'SME', label: 'SME' }, { value: 'Micro', label: 'Micro' }];
+    case 'county': return plain(entity === 'claims' ? Object.values(state.providers).map((p) => p.county) : schemes.map((s) => s.county));
+    case 'industry': return plain(schemes.map((s) => s.industry));
+    case 'underwriter': return plain(schemes.map((s) => s.underwriter));
+    case 'intermediary': return Object.values(state.intermediaries).map((i) => ({ value: i.id, label: i.name })).sort(byLabel);
+    case 'provider': return Object.values(state.providers).map((p) => ({ value: p.id, label: p.name })).sort(byLabel);
+    case 'scheme': return schemes.map((s) => ({ value: s.id, label: s.name })).sort(byLabel);
+    case 'status': return entity === 'claims' ? CLAIM_STATUS_CHOICES : entity === 'members'
+      ? [{ value: 'on', label: 'On cover' }, { value: 'off', label: 'No longer covered' }] : SCHEME_STATUS_CHOICES;
+    case 'benefit': return (['inpatient', 'outpatient', 'maternity', 'dental', 'optical'] as BenefitHead[]).map((b) => ({ value: b, label: benefitLabel(b) }));
+    case 'relation': return [{ value: 'principal', label: 'Principals' }, { value: 'spouse', label: 'Spouses' }, { value: 'child', label: 'Children' }];
+    case 'sex': return [{ value: 'F', label: 'Female' }, { value: 'M', label: 'Male' }];
+    case 'risk': return [{ value: 'flagged', label: 'Flagged (20 or more)' }, { value: 'medium', label: 'Medium (20 to 49)' }, { value: 'high', label: 'High (50 or more)' }];
+    case 'outlook': return [{ value: 'warning', label: 'Act or watch' }, { value: 'act', label: 'Act now' }];
+    default: return [];
+  }
+}
+
+/** The values a filter holds. A "many" filter keeps them joined with "|" and matches any of them. */
+export function valuesOf(f: Filter): string[] {
+  const v = String(f.value).split('|').filter(Boolean);
+  return f.field === 'relation' ? [...new Set(v.flatMap((x) => (x === 'dependant' ? ['spouse', 'child'] : [x])))] : v;
+}
+export const withValues = (f: Filter, values: string[]): Filter => ({ field: f.field, op: 'is', value: values.join('|') });
+
+/** A filter that restricts nothing yet: a "many" filter with nothing ticked, or empty text. */
+export const isBlank = (f: Filter, entity: Entity) => (fieldKind(f.field, entity) === 'many' || f.field === 'text') && !String(f.value).trim();
+
+/** A starting point when a person adds a filter by hand, for them to adjust. */
+export function blankFilter(field: FilterField, entity: Entity, state: State, now: number): Filter {
+  switch (fieldKind(field, entity)) {
+    case 'one': return { field, op: 'is', value: choices(field, entity, state)[0]?.value ?? '' };
+    case 'dates': return field === 'renewal' ? { field, op: 'between', value: iso(now), value2: iso(now + 60 * DAY) } : { field, op: 'between', value: iso(now - 30 * DAY), value2: iso(now) };
+    case 'range': return {
+      lossRatio: { field, op: 'gt', value: RULES.targetLossRatio }, amount: { field, op: 'gte', value: LARGE_CLAIM },
+      premium: { field, op: 'gte', value: 1_000_000 }, lives: { field, op: 'gte', value: 20 }, age: { field, op: 'between', value: 18, value2: 60 },
+    }[field as 'lossRatio' | 'amount' | 'premium' | 'lives' | 'age'] as Filter;
+    default: return { field, op: 'is', value: '' };
+  }
+}
+
+/** Filters as they travel in the address bar, so an edited search survives reloads and the back button. */
+export const encodeFilters = (filters: Filter[]) => JSON.stringify(filters.map((f) => (f.value2 === undefined ? [f.field, f.op, f.value] : [f.field, f.op, f.value, f.value2])));
+
+/** Reads filters from the address bar, checking every one as strictly as the assistant's. Null if unreadable. */
+export function decodeFilters(text: string, entity: Entity, state: State, vocab?: Vocabulary): Filter[] | null {
+  try {
+    const raw = JSON.parse(text);
+    if (!Array.isArray(raw)) return null;
+    const filters = raw.filter(Array.isArray).map(([field, op, value, value2]) => ({ field, op, value, ...(value2 !== undefined ? { value2 } : {}) }));
+    return validateQuery({ entity, filters }, state, vocab, { drafts: true })?.filters ?? null;
+  } catch { return null; }
+}
 
 // ---------------------------------------------------------------- the book's own words
 
@@ -310,27 +407,29 @@ const STATUS_WORDS: Record<string, string> = {
 /** A filter as a label and a value, for a chip a person can read and remove. */
 export function describe(f: Filter, state: State, entity: Entity): { label: string; value: string } {
   const range = (fmt: (v: number) => string) => (f.op === 'between' ? `${fmt(+f.value)} to ${fmt(+f.value2!)}` : `${OP_WORDS[f.op]} ${fmt(+f.value)}`);
+  const label = fieldLabel(f.field, entity);
+  const names = (name: (v: string) => string) => {
+    const v = valuesOf(f).map(name);
+    return { label, value: !v.length ? 'any' : v.length === 1 ? v[0] : v.length === 2 ? `${v[0]} or ${v[1]}` : `${v[0]} + ${v.length - 1} more` };
+  };
   switch (f.field) {
-    case 'segment': return { label: 'Segment', value: String(f.value) };
-    case 'county': return { label: entity === 'claims' ? 'Provider county' : 'County', value: String(f.value) };
-    case 'industry': return { label: 'Industry', value: String(f.value) };
-    case 'intermediary': return { label: 'Intermediary', value: state.intermediaries[f.value]?.name ?? String(f.value) };
-    case 'underwriter': return { label: 'Underwriter', value: String(f.value) };
-    case 'provider': return { label: 'Provider', value: state.providers[f.value]?.name ?? String(f.value) };
-    case 'scheme': return { label: 'Scheme', value: state.schemes[f.value]?.name ?? String(f.value) };
-    case 'status': return { label: 'Status', value: STATUS_WORDS[String(f.value)] ?? String(f.value).replace(/\|/g, ' or ').replace(/_/g, ' ') };
+    case 'segment': case 'county': case 'industry': case 'underwriter': return names((v) => v);
+    case 'intermediary': return names((v) => state.intermediaries[v]?.name ?? v);
+    case 'provider': return names((v) => state.providers[v]?.name ?? v);
+    case 'scheme': return names((v) => state.schemes[v]?.name ?? v);
+    case 'status': return STATUS_WORDS[String(f.value)] ? { label, value: STATUS_WORDS[String(f.value)] } : names((v) => STATUS_WORDS[v] ?? v.replace(/_/g, ' '));
     case 'lossRatio': return { label: 'Loss ratio', value: range(pct) };
     case 'renewal': return { label: 'Renews', value: `${day(String(f.value))} to ${day(String(f.value2))}` };
     case 'serviceDate': return { label: 'Treated', value: f.op === 'between' ? (f.value === f.value2 ? day(String(f.value)) : `${day(String(f.value))} to ${day(String(f.value2))}`) : `before ${day(String(f.value))}` };
     case 'amount': return { label: 'Billed', value: range(kesN) };
     case 'premium': return { label: 'Annual premium', value: range(kesN) };
     case 'lives': return { label: 'Lives', value: range((n) => String(n)) };
-    case 'benefit': return { label: 'Benefit', value: String(f.value) };
+    case 'benefit': return names((v) => v);
     case 'risk': return { label: 'Fraud score', value: f.value === 'high' ? 'high (50 or more)' : f.value === 'medium' ? 'medium (20 to 49)' : 'flagged (20 or more)' };
     case 'outlook': return { label: 'Early warning', value: f.value === 'act' ? 'act' : 'act or watch' };
     case 'age': return { label: 'Age', value: f.op === 'between' && f.value === f.value2 ? String(f.value) : range((n) => String(n)) };
-    case 'relation': return { label: 'Relationship', value: f.value === 'dependant' ? 'spouses and children' : `${f.value}${f.value === 'child' ? 'ren' : 's'}` };
-    case 'sex': return { label: 'Sex', value: f.value === 'F' ? 'female' : 'male' };
+    case 'relation': return f.value === 'dependant' ? { label, value: 'spouses and children' } : names((v) => (v === 'child' ? 'children' : `${v}s`));
+    case 'sex': return names((v) => (v === 'F' ? 'female' : 'male'));
     case 'text': return { label: 'Name contains', value: String(f.value) };
   }
 }
@@ -358,7 +457,9 @@ const textHit = (f: Filter, ...fields: string[]) => String(f.value).toLowerCase(
 const LIMIT = 200;
 
 /** Runs a parsed question over the book. The caller decides which kinds of record the asker may see. */
-export function runSearch(state: State, q: Pick<ParsedQuery, 'entity' | 'filters'>, now: number): SearchResult {
+export function runSearch(state: State, query: Pick<ParsedQuery, 'entity' | 'filters'>, now: number): SearchResult {
+  const q = { entity: query.entity, filters: query.filters.filter((f) => !isBlank(f, query.entity)) };
+  const has = (f: Filter, x: string | undefined) => x !== undefined && valuesOf(f).includes(x);
   const by = (field: FilterField) => q.filters.filter((f) => f.field === field);
   const nowIso = new Date(now).toISOString().slice(0, 10);
 
@@ -367,15 +468,15 @@ export function runSearch(state: State, q: Pick<ParsedQuery, 'entity' | 'filters
       const scheme = state.schemes[c.schemeId], provider = state.providers[c.providerId];
       return q.filters.every((f) => {
         switch (f.field) {
-          case 'segment': return scheme?.segment === f.value;
-          case 'county': return provider?.county === f.value;
-          case 'intermediary': return scheme?.intermediaryId === f.value;
-          case 'provider': return c.providerId === f.value;
-          case 'scheme': return c.schemeId === f.value;
-          case 'status': return String(f.value).split('|').includes(c.status);
+          case 'segment': return has(f, scheme?.segment);
+          case 'county': return has(f, provider?.county);
+          case 'intermediary': return has(f, scheme?.intermediaryId);
+          case 'provider': return has(f, c.providerId);
+          case 'scheme': return has(f, c.schemeId);
+          case 'status': return has(f, c.status);
           case 'amount': return cmp(c.billed, f);
           case 'serviceDate': return within(c.serviceDate, f);
-          case 'benefit': return c.benefit === f.value;
+          case 'benefit': return has(f, c.benefit);
           case 'risk': return f.value === 'high' ? scoreBand(c.score) === 'high' : f.value === 'medium' ? scoreBand(c.score) === 'medium' : c.score >= 20;
           case 'text': return textHit(f, c.id, c.invoiceNo, state.members[c.memberId]?.name ?? '', c.diagnosis);
           default: return true;
@@ -393,15 +494,15 @@ export function runSearch(state: State, q: Pick<ParsedQuery, 'entity' | 'filters
       const scheme = state.schemes[m.schemeId];
       return q.filters.every((f) => {
         switch (f.field) {
-          case 'segment': return scheme?.segment === f.value;
-          case 'county': return scheme?.county === f.value;
-          case 'industry': return scheme?.industry === f.value;
-          case 'intermediary': return scheme?.intermediaryId === f.value;
-          case 'scheme': return m.schemeId === f.value;
+          case 'segment': return has(f, scheme?.segment);
+          case 'county': return has(f, scheme?.county);
+          case 'industry': return has(f, scheme?.industry);
+          case 'intermediary': return has(f, scheme?.intermediaryId);
+          case 'scheme': return has(f, m.schemeId);
           case 'status': return f.value === 'on' ? onCover(m) : !onCover(m);
           case 'age': return cmp(ageAt(m.dob, nowIso), f);
-          case 'relation': return f.value === 'dependant' ? m.relation !== 'principal' : m.relation === f.value;
-          case 'sex': return m.sex === f.value;
+          case 'relation': return has(f, m.relation);
+          case 'sex': return has(f, m.sex);
           case 'text': return textHit(f, m.name, m.id);
           default: return true;
         }
@@ -423,12 +524,12 @@ export function runSearch(state: State, q: Pick<ParsedQuery, 'entity' | 'filters
     if (!statusAsked && ['reversed', 'quoted'].includes(status)) continue;
     const cheap = q.filters.every((f) => {
       switch (f.field) {
-        case 'segment': return s.segment === f.value;
-        case 'county': return s.county === f.value;
-        case 'industry': return s.industry === f.value;
-        case 'intermediary': return s.intermediaryId === f.value;
-        case 'underwriter': return s.underwriter === f.value;
-        case 'status': return String(f.value).split('|').includes(status);
+        case 'segment': return has(f, s.segment);
+        case 'county': return has(f, s.county);
+        case 'industry': return has(f, s.industry);
+        case 'intermediary': return has(f, s.intermediaryId);
+        case 'underwriter': return has(f, s.underwriter);
+        case 'status': return has(f, status);
         case 'renewal': return ['live', 'renewal'].includes(status) && s.endDate >= String(f.value) && s.endDate <= String(f.value2);
         case 'text': return textHit(f, s.name, s.id);
         default: return true;
@@ -466,21 +567,16 @@ const OPS_FOR: Partial<Record<FilterField, Op[]>> = {
   lives: ['gt', 'gte', 'lt', 'lte', 'between'], age: ['gt', 'gte', 'lt', 'lte', 'between'], renewal: ['between'], serviceDate: ['between', 'lt'],
 };
 const isoOk = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
-const VALUES: Partial<Record<FilterField, string[]>> = {
-  segment: ['SME', 'Micro'], benefit: ['inpatient', 'outpatient', 'maternity', 'dental', 'optical'], risk: ['high', 'medium', 'flagged'],
-  outlook: ['act', 'warning'], relation: ['principal', 'spouse', 'child', 'dependant'], sex: ['F', 'M'],
-};
 
 /**
  * Accepts the assistant's reading of a question only where every part is valid: a known kind of record, fields
  * that apply to it, operators that suit each field, names that exist in the book (given by name, stored by id),
  * sane numbers and real dates. Invalid filters are dropped, never guessed at.
  */
-export function validateQuery(raw: unknown, state: State, vocab: Vocabulary = vocabulary(state)): ParsedQuery | null {
+export function validateQuery(raw: unknown, state: State, vocab: Vocabulary = vocabulary(state), opts: { drafts?: boolean } = {}): ParsedQuery | null {
   const r = raw as { entity?: unknown; filters?: unknown };
   if (!r || !['schemes', 'claims', 'members'].includes(r.entity as string) || !Array.isArray(r.filters)) return null;
   const entity = r.entity as Entity;
-  const byName = (list: Named[], v: unknown) => list.find((x) => x.name.toLowerCase() === String(v).toLowerCase() || x.id === v)?.id;
   const filters: Filter[] = [];
   for (const x of r.filters as Record<string, unknown>[]) {
     const field = x?.field as FilterField, op = (x?.op ?? 'is') as Op;
@@ -495,19 +591,18 @@ export function validateQuery(raw: unknown, state: State, vocab: Vocabulary = vo
       if (field === 'age' && value > 110) continue;
     } else if (field === 'renewal' || field === 'serviceDate') {
       if (!isoOk(value) || (value2 !== undefined && !isoOk(value2))) continue;
-    } else if (field === 'county') { const c = vocab.counties.find((v) => v.toLowerCase() === String(value).toLowerCase()); if (!c) continue; value = c; }
-    else if (field === 'industry') { const c = vocab.industries.find((v) => v.toLowerCase() === String(value).toLowerCase()); if (!c) continue; value = c; }
-    else if (field === 'underwriter') { const c = vocab.underwriters.find((v) => v.toLowerCase() === String(value).toLowerCase()); if (!c) continue; value = c; }
-    else if (field === 'intermediary') { const id = byName(vocab.intermediaries, value); if (!id) continue; value = id; }
-    else if (field === 'provider') { const id = byName(vocab.providers, value); if (!id) continue; value = id; }
-    else if (field === 'scheme') { const id = byName(vocab.schemes, value); if (!id) continue; value = id; }
-    else if (field === 'status') {
-      const allowed = entity === 'claims' ? ['received', 'in_review', 'investigation', 'approved', 'partial', 'declined', 'paid']
-        : entity === 'members' ? ['on', 'off'] : ['live', 'renewal', 'lapsed', 'cancelled', 'expired', 'suspended', 'reversed', 'failsafe', 'pending'];
-      const parts = String(value).split(/[|,]/).map((p) => p.trim()).filter((p) => allowed.includes(p));
-      if (!parts.length) continue; value = parts.join('|');
-    } else if (field === 'text') { value = String(value).trim().slice(0, 60); if (!value) continue; }
-    else if (VALUES[field] && !VALUES[field]!.includes(String(value))) continue;
+    } else if (fieldKind(field, entity) !== 'text') {
+      // Ticked or picked values: each must be one of the book's own, given by value or by name.
+      const kind = fieldKind(field, entity);
+      const list = field === 'county' ? plain(vocab.counties) : choices(field, entity, state);
+      const pick = (p: string) => list.find((c) => c.value === p || c.value.toLowerCase() === p.toLowerCase() || c.label.toLowerCase() === p.toLowerCase())?.value
+        ?? (field === 'relation' && p === 'dependant' ? p : undefined);
+      const whole = pick(String(value ?? '').trim());
+      const parts = whole ? [whole] : [...new Set(String(value ?? '').split(/[|,]/).map((p) => p.trim()).filter(Boolean).map(pick).filter((p): p is string => !!p))];
+      if (!parts.length) { if (opts.drafts && kind === 'many') filters.push({ field, op: 'is', value: '' }); continue; }
+      if (kind === 'one' && parts.length > 1) continue;
+      value = parts.join('|');
+    } else { value = String(value ?? '').trim().slice(0, 60); if (!value && !opts.drafts) continue; }
     filters.push({ field, op, value, ...(value2 !== undefined ? { value2 } : {}) });
   }
   return { entity, filters, unknown: [], by: 'assistant' };
